@@ -98,6 +98,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/power_saving.h"
 #include "ui/rect.h"
 #include "ui/screen_reader_mode.h"
+#include "ui/toast/toast.h"
 #include "ui/ui_utility.h"
 #include "window/section_widget.h"
 #include "window/window_adaptive.h"
