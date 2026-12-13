@@ -18,6 +18,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/stickers/data_custom_emoji.h"
 #include "data/data_forum_topic.h"
 #include "data/data_session.h"
+#include "history/history.h"
 #include "history/view/history_view_visit_actions.h"
 #include "iv/iv_controller.h"
 #include "iv/iv_instance.h"

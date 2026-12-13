@@ -149,6 +149,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_wallet.h"
 #include "styles/style_window.h" // st::windowMinWidth
 
+#include <QAction>
 #include <QtWidgets/QApplication>
 #include <QtGui/QClipboard>
 #include <api/api_text_entities.h>
