@@ -53,6 +53,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_session.h"
 #include "data/data_stories.h"
 #include "data/data_user.h"
+#include "facades.h"
 #include "history/view/controls/history_view_suggest_options.h"
 #include "history/view/media/menu/history_view_poll_menu.h"
 #include "history/view/media/history_view_media.h"
