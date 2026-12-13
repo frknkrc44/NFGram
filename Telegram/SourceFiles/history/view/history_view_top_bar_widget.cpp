@@ -12,6 +12,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/call_delayed.h"
 #include "base/unixtime.h"
 #include "boxes/add_contact_box.h"
+#include "boxes/peers/edit_participants_box.h"
 #include "calls/calls_instance.h"
 #include "chat_helpers/emoji_interactions.h"
 #include "core/application.h"
