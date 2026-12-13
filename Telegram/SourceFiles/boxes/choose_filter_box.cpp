@@ -25,7 +25,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/text/text_utilities.h" // tr::bold
 #include "ui/toast/toast.h"
 #include "ui/widgets/menu/menu_action.h"
-#include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/empty_userpic.h"
 #include "ui/filter_icons.h"
@@ -217,7 +216,9 @@ void ChangeFilterById(
 			MTP_flags(MTPmessages_UpdateDialogFilter::Flag::f_filter),
 			MTP_int(filter.id()),
 			filter.tl()
-		)).done([=, chat = history->peer->name(), name = filter.title()] {
+		)).done([=, chat = (history->peer->isSelf()
+				? tr::lng_saved_messages(tr::now)
+				: history->peer->name()), name = filter.title()] {
 			const auto account = not_null(&history->session().account());
 			if (const auto controller = Core::App().windowFor(account)) {
 				const auto isStatic = name.isStatic;
@@ -343,9 +344,8 @@ void FillChooseFilterMenu(
 		auto item = base::make_unique_q<FilterAction>(
 			menu->menu(),
 			menu->st().menu,
-			new QAction(
-				Ui::Text::FixAmpersandInAction(title.text.text),
-				menu.get()),
+			Ui::Text::FixAmpersandInAction(title.text.text),
+			nullptr,
 			*contains ? &st::mediaPlayerMenuCheck : nullptr,
 			*contains ? &st::mediaPlayerMenuCheck : nullptr);
 		const auto raw = item.get();
@@ -353,7 +353,7 @@ void FillChooseFilterMenu(
 			raw->Ui::Menu::Action::setIcon(
 				*contains ? &st::mediaPlayerMenuCheck : nullptr,
 				*contains ? &st::mediaPlayerMenuCheck : nullptr);
-			raw->action()->setEnabled(*contains
+			raw->setEnabled(*contains
 				? validator.canRemove(id)
 				: validator.canAdd());
 		};
@@ -493,9 +493,8 @@ bool FillChooseFilterWithAdminedGroupsMenu(
 		auto item = base::make_unique_q<FilterAction>(
 			menu->menu(),
 			menu->st().menu,
-			new QAction(
-				Ui::Text::FixAmpersandInAction(title.text.text),
-				menu.get()),
+			Ui::Text::FixAmpersandInAction(title.text.text),
+			nullptr,
 			contains ? &st::mediaPlayerMenuCheck : nullptr,
 			contains ? &st::mediaPlayerMenuCheck : nullptr);
 		const auto triggered = [=, raw = item.get()] {

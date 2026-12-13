@@ -19,10 +19,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/business/data_shortcut_messages.h"
 #include "data/components/scheduled_messages.h"
 #include "data/stickers/data_custom_emoji.h"
-#include "data/data_channel.h"
 #include "data/data_document.h"
 #include "data/data_file_click_handler.h"
-#include "data/data_file_origin.h"
 #include "data/data_media_types.h"
 #include "data/data_session.h"
 #include "data/data_session.h"
@@ -34,28 +32,24 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "history/view/history_view_message.h" // FromNameFg.
 #include "history/view/history_view_service_message.h"
 #include "history/view/history_view_transcribe_button.h"
+#include "history/view/history_view_visit_actions.h"
 #include "history/history.h"
 #include "history/history_item.h"
 #include "history/history_item_helpers.h"
 #include "iv/iv_rich_page.h"
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
-#include "media/audio/media_audio.h"
 #include "media/player/media_player_float.h"
 #include "media/player/media_player_instance.h"
 #include "support/support_helper.h"
 #include "ui/chat/chat_style.h"
 #include "ui/chat/chat_theme.h"
 #include "ui/effects/ripple_animation.h"
-#include "ui/effects/spoiler_mess.h"
 #include "ui/effects/voice_once_particles.h"
-#include "ui/image/image.h"
 #include "ui/paint/blobs.h"
 #include "ui/text/format_values.h"
 #include "ui/text/text_options.h"
 #include "ui/text/text_utilities.h"
-#include "ui/toast/toast.h"
-#include "ui/painter.h"
 #include "ui/power_saving.h"
 #include "ui/rect.h"
 #include "window/window_session_controller.h"
@@ -65,6 +59,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_dialogs.h" // dialogsMiniReplyStory.
 #include "styles/style_widgets.h"
 
+#include <QtGui/QPainter>
 #include <QtGui/QGuiApplication>
 
 namespace {
@@ -271,7 +266,7 @@ ClickHandlerPtr HiddenSenderInfo::ForwardClickHandler() {
 }
 
 bool HiddenSenderInfo::paintCustomUserpic(
-		Painter &p,
+		QPainter &p,
 		Ui::PeerUserpicView &view,
 		int x,
 		int y,
@@ -423,7 +418,8 @@ void HistoryMessageForwarded::create(
 	text.setLink(
 		1,
 		IsForwardedFromChannel(originalSender)
-			? JumpToMessageClickHandler(originalSender, originalId)
+			? HistoryView::VisitForwardHeaderLink(
+				JumpToMessageClickHandler(originalSender, originalId))
 			: originalSender
 			? originalSender->openLink()
 			: HiddenSenderInfo::ForwardClickHandler());
@@ -1119,7 +1115,7 @@ int ReplyKeyboard::naturalHeight() const {
 }
 
 void ReplyKeyboard::paint(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatStyle *st,
 		Ui::BubbleRounding rounding,
 		int outerWidth,
@@ -1329,7 +1325,7 @@ int ReplyKeyboard::Style::buttonHeight() const {
 }
 
 void ReplyKeyboard::Style::paintButton(
-		Painter &p,
+		QPainter &p,
 		const Ui::ChatStyle *st,
 		int outerWidth,
 		const ReplyKeyboard::Button &button,

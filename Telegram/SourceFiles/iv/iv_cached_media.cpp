@@ -7,6 +7,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "iv/iv_cached_media.h"
 
+#include "api/api_news_feed.h"
 #include "base/algorithm.h"
 #include "base/flat_map.h"
 #include "base/weak_ptr.h"
@@ -40,7 +41,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "media/view/media_view_open_common.h"
 #include "storage/file_download.h"
-#include "styles/palette.h"
 #include "ui/image/image.h"
 #include "ui/text/text_entity.h"
 #include "ui/dynamic_image.h"
@@ -802,7 +802,7 @@ QImage CachedPageMapDynamicImage::image(int size) {
 	const auto width = int(loaded.width() / ratio);
 	const auto height = int(loaded.height() / ratio);
 	const auto markerSize = std::min(width, height);
-	auto p = Painter(&_prepared);
+	auto p = QPainter(&_prepared);
 	auto hq = PainterHighQualityEnabler(p);
 	const auto pinScale = std::min({
 		1.0,
@@ -942,6 +942,8 @@ public:
 
 	[[nodiscard]] bool joinVisible() const override;
 
+	[[nodiscard]] QString joinText() const override;
+
 	void open(Qt::MouseButton button) const override;
 
 	void join(Qt::MouseButton button) const override;
@@ -966,7 +968,15 @@ CachedPageChannelRuntime::CachedPageChannelRuntime(
 }
 
 bool CachedPageChannelRuntime::joinVisible() const {
-	return !_channel->amIn();
+	return Api::UsesNewsSubscription(_channel)
+		? !_channel->amParticipant()
+		: !_channel->amIn();
+}
+
+QString CachedPageChannelRuntime::joinText() const {
+	return Api::UsesNewsSubscription(_channel)
+		? tr::lng_iv_add_to_news(tr::now)
+		: tr::lng_iv_join_channel(tr::now);
 }
 
 void CachedPageChannelRuntime::open(Qt::MouseButton button) const {
@@ -1617,7 +1627,13 @@ void CachedPageMediaRuntime::subscribeToChannel(
 		!= end(_channelJoinedSubscriptions)) {
 		return;
 	}
-	Info::Profile::AmInChannelValue(channel) | rpl::on_next([=](bool) {
+	rpl::merge(
+		Info::Profile::AmInChannelValue(channel) | rpl::to_empty,
+		Api::NewsAvailableValue(_session)
+			| rpl::skip(1)
+			| rpl::filter([=] { return channel->isBroadcast(); })
+			| rpl::to_empty
+	) | rpl::on_next([=] {
 		_channelJoinedChanges.fire_copy(channelId);
 	}, _channelJoinedSubscriptions[channelId]);
 }

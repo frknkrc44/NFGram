@@ -53,7 +53,8 @@ public:
 		MTP::DcId dcId,
 		int index,
 		int amountAtRequestStart,
-		crl::time timeAtRequestStart);
+		crl::time timeAtRequestStart,
+		bool floodDelayed);
 	void checkSendNextAfterSuccess(MTP::DcId dcId);
 	[[nodiscard]] int chooseSessionIndex(MTP::DcId dcId) const;
 
@@ -159,6 +160,7 @@ public:
 	[[nodiscard]] const Location &location() const;
 
 	[[nodiscard]] virtual bool readyToRequest() const = 0;
+	[[nodiscard]] bool readyToLoadPart() const;
 	void loadPart(int sessionIndex);
 	void removeSession(int sessionIndex);
 
@@ -186,6 +188,7 @@ private:
 		mutable int sessionIndex = 0;
 		int requestedInSession = 0;
 		crl::time sent = 0;
+		bool floodDelayed = false;
 
 		inline bool operator<(const RequestData &other) const {
 			return offset < other.offset;
@@ -212,6 +215,7 @@ private:
 	[[nodiscard]] virtual int64 takeNextRequestOffset() = 0;
 	virtual bool feedPart(int64 offset, const QByteArray &bytes) = 0;
 	virtual bool setWebFileSizeHook(int64 size);
+	virtual void requeueOffset(int64 offset);
 	virtual void cancelOnFail() = 0;
 
 	void cancelRequest(mtpRequestId requestId);
@@ -267,7 +271,7 @@ private:
 		int64 offset,
 		bytes::const_span buffer);
 
-	void subscribeToNonPremiumLimit();
+	void subscribeToDelays();
 
 	const not_null<DownloadManagerMtproto*> _owner;
 	const MTP::DcId _dcId = 0;
@@ -278,6 +282,7 @@ private:
 
 	base::flat_map<mtpRequestId, RequestData> _sentRequests;
 	base::flat_map<int64, mtpRequestId> _requestByOffset;
+	base::flat_set<int64> _resendOffsets;
 
 	MTP::DcId _cdnDcId = 0;
 	QByteArray _cdnToken;
@@ -287,7 +292,7 @@ private:
 	base::flat_map<RequestData, QByteArray> _cdnUncheckedParts;
 	mtpRequestId _cdnHashesRequestId = 0;
 
-	rpl::lifetime _nonPremiumLimitSubscription;
+	rpl::lifetime _delaysLifetime;
 
 };
 

@@ -26,10 +26,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/chat/group_call_bar.h" // Ui::GroupCallBarContent.
 #include "ui/chat/group_call_userpics.h" // Ui::GroupCallUser.
 #include "ui/effects/cross_line.h"
-#include "ui/layers/generic_box.h"
 #include "ui/paint/blobs_linear.h"
 #include "ui/text/format_values.h"
-#include "ui/toast/toast.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/padding_wrap.h"
@@ -297,7 +295,7 @@ void TopBar::initControls() {
 				_show->showToast(
 					tr::lng_group_call_force_muted_sub(tr::now));
 			} else {
-				group->setMuted((group->muted() == MuteState::Muted)
+				group->setMutedAndUpdate((group->muted() == MuteState::Muted)
 					? MuteState::Active
 					: MuteState::Muted);
 			}
@@ -315,6 +313,7 @@ void TopBar::initControls() {
 			GroupCall::InstanceState::Connected,
 			_call ? TimeId(0) : _groupCall->scheduleDate()));
 	using namespace rpl::mappers;
+	const auto transition = GroupCall::InstanceState::TransitionToRtc;
 	auto muted = _call
 		? rpl::combine(
 			_call->mutedValue() | rpl::map(mapToState),
@@ -328,8 +327,8 @@ void TopBar::initControls() {
 				| rpl::type_erased),
 			rpl::single(
 				_groupCall->instanceState()
-			) | rpl::then(_groupCall->instanceStateValue() | rpl::filter(
-				_1 != GroupCall::InstanceState::TransitionToRtc)),
+			) | rpl::then(_groupCall->instanceStateValue(
+			) | rpl::filter(_1 != transition)),
 			rpl::single(
 				_groupCall->scheduleDate()
 			) | rpl::then(_groupCall->real(

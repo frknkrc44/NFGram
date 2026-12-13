@@ -76,21 +76,20 @@ public:
 		int votes,
 		const std::vector<not_null<PeerData*>> &recentVoters);
 
-	not_null<QAction*> action() const override;
 	bool isEnabled() const override;
 
 protected:
 	int contentHeight() const override;
 
 private:
-	void paint(Painter &p);
+	void paint(QPainter &p);
 
-	const not_null<QAction*> _dummyAction;
 	const style::Menu &_st;
 	const int _votes = 0;
 	const int _height = 0;
 	QImage _userpics;
 	int _userpicsWidth = 0;
+
 };
 
 VotersItem::VotersItem(
@@ -99,7 +98,6 @@ VotersItem::VotersItem(
 	int votes,
 	const std::vector<not_null<PeerData*>> &recentVoters)
 : ItemBase(parent, st)
-, _dummyAction(Ui::CreateChild<QAction>(parent.get()))
 , _st(st)
 , _votes(votes)
 , _height(st.itemPadding.top()
@@ -128,15 +126,11 @@ VotersItem::VotersItem(
 	setMinWidth(minWidth);
 
 	paintRequest() | rpl::on_next([=] {
-		Painter p(this);
+		auto p = QPainter(this);
 		paint(p);
 	}, lifetime());
 
 	fitToMenuWidth();
-}
-
-not_null<QAction*> VotersItem::action() const {
-	return _dummyAction;
 }
 
 bool VotersItem::isEnabled() const {
@@ -147,7 +141,7 @@ int VotersItem::contentHeight() const {
 	return _height;
 }
 
-void VotersItem::paint(Painter &p) {
+void VotersItem::paint(QPainter &p) {
 	p.fillRect(0, 0, width(), _height, _st.itemBg);
 
 	const auto votesText = tr::lng_polls_votes_count(
@@ -367,10 +361,8 @@ void AddRemoveAction(
 		base::make_unique_q<Ui::Menu::Action>(
 			menu->menu(),
 			st::menuWithIconsAttention,
-			Ui::Menu::CreateAction(
-				menu->menu().get(),
-				tr::lng_box_remove(tr::now),
-				std::move(remove)),
+			tr::lng_box_remove(tr::now),
+			std::move(remove),
 			&st::menuIconDeleteAttention,
 			&st::menuIconDeleteAttention));
 }
@@ -468,7 +460,7 @@ void ShowPollDocumentPreview(
 		return text;
 	}();
 
-	ShowWidgetPreview(controller, [=](not_null<Ui::RpWidget*> preview) {
+	const auto setupPreview = [=](not_null<Ui::RpWidget*> preview) {
 		const auto shadowExtend = st::boxRoundShadow.extend;
 		const auto fullW = st::mediaviewFileSize.width()
 			+ rect::m::sum::h(shadowExtend);
@@ -484,7 +476,7 @@ void ShowPollDocumentPreview(
 		}
 
 		preview->paintRequest() | rpl::on_next([=] {
-			auto p = Painter(preview);
+			auto p = QPainter(preview);
 			const auto outer = preview->rect() - shadowExtend;
 
 			Ui::Shadow::paint(
@@ -565,13 +557,15 @@ void ShowPollDocumentPreview(
 					+ st::mediaviewFont->ascent,
 				docSize);
 		}, preview->lifetime());
-	}, [=](not_null<Ui::DropdownMenu*> menu) {
+	};
+	const auto setupMenu = [=](not_null<Ui::DropdownMenu*> menu) {
 		menu->addAction(
 			tr::lng_attach_replace(tr::now),
 			replace,
 			&st::menuIconReplace);
 		AddRemoveAction(menu, remove);
-	});
+	};
+	ShowWidgetPreview(controller, setupPreview, setupMenu);
 }
 
 void ShowPollGeoPreview(
@@ -584,8 +578,7 @@ void ShowPollGeoPreview(
 	const auto view = cloudImage->createView();
 	cloudImage->load(session, Data::FileOrigin());
 
-	ShowWidgetPreview(controller, [=](
-			not_null<Ui::RpWidget*> preview) {
+	const auto setupPreview = [=](not_null<Ui::RpWidget*> preview) {
 		const auto body = preview->parentWidget()->size();
 		const auto skip = st::mediaPreviewPhotoSkip;
 		const auto maxSide = std::min(
@@ -609,7 +602,7 @@ void ShowPollGeoPreview(
 		}, preview->lifetime());
 
 		preview->paintRequest() | rpl::on_next([=] {
-			auto p = Painter(preview);
+			auto p = QPainter(preview);
 			const auto outer = preview->rect() - shadowExtend;
 
 			Ui::Shadow::paint(
@@ -645,7 +638,8 @@ void ShowPollGeoPreview(
 				paintMarker(st::historyMapPointInner);
 			}
 		}, preview->lifetime());
-	}, [=](not_null<Ui::DropdownMenu*> menu) {
+	};
+	const auto setupMenu = [=](not_null<Ui::DropdownMenu*> menu) {
 		menu->addAction(
 			tr::lng_open_link(tr::now),
 			[=] { LocationClickHandler(point).onClick({}); },
@@ -659,7 +653,8 @@ void ShowPollGeoPreview(
 		if (remove) {
 			AddRemoveAction(menu, remove);
 		}
-	});
+	};
+	ShowWidgetPreview(controller, setupPreview, setupMenu);
 }
 
 void EditPollPhoto(

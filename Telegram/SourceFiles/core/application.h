@@ -75,6 +75,7 @@ class Instance;
 namespace View {
 class OverlayWidget;
 struct OpenRequest;
+struct ShownMediaState;
 } // namespace View
 namespace Player {
 class FloatController;
@@ -109,6 +110,10 @@ class Instance;
 namespace Webrtc {
 class Environment;
 } // namespace Webrtc
+
+namespace Speech {
+class Catalog;
+} // namespace Speech
 
 namespace Core {
 
@@ -220,6 +225,9 @@ public:
 
 	// Media view interface.
 	bool hideMediaView();
+	[[nodiscard]] Media::View::ShownMediaState mediaViewShown() const;
+	[[nodiscard]] auto mediaViewShownChanges() const
+	-> rpl::producer<Media::View::ShownMediaState>;
 
 	[[nodiscard]] QPoint getPointForCallPanelCenter() const;
 	[[nodiscard]] bool isSharingScreen() const;
@@ -290,6 +298,9 @@ public:
 	[[nodiscard]] auto emojiImageLoader() const
 	-> const crl::object_on_queue<Stickers::EmojiImageLoader> & {
 		return _emojiImageLoader;
+	}
+	[[nodiscard]] Speech::Catalog &speechCatalog() const {
+		return *_speechCatalog;
 	}
 
 	// Internal links.
@@ -472,6 +483,7 @@ private:
 	const std::unique_ptr<Lang::Instance> _langpack;
 	const std::unique_ptr<Lang::CloudManager> _langCloudManager;
 	const std::unique_ptr<ChatHelpers::EmojiKeywords> _emojiKeywords;
+	const std::unique_ptr<Speech::Catalog> _speechCatalog;
 	std::unique_ptr<Lang::Translator> _translator;
 	std::optional<MTP::ProxyData> _badProxyConfiguration;
 	base::weak_qptr<Ui::BoxContent> _badProxyDisableBox;

@@ -24,7 +24,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "ui/widgets/tooltip.h"
 #include "ui/wrap/fade_wrap.h"
 #include "ui/painter.h"
-#include "ui/qt_object_factory.h"
 #include "ui/rect.h"
 #include "ui/ui_utility.h"
 
@@ -55,9 +54,6 @@ public:
 
 	void setChecked(bool checked);
 
-	not_null<QAction*> action() const override;
-	bool isEnabled() const override;
-
 private:
 	int contentHeight() const override;
 	void paintEvent(QPaintEvent *e) override;
@@ -65,7 +61,6 @@ private:
 	const style::Menu &_st;
 	Ui::CheckView _check;
 	const base::unique_qptr<Ui::FlatLabel> _text;
-	const not_null<QAction*> _dummyAction;
 
 };
 
@@ -80,8 +75,7 @@ CheckAction::CheckAction(
 , _text(base::make_unique_q<Ui::FlatLabel>(
 	this,
 	rpl::single(text),
-	st::photoEditorMenuCheckLabel))
-, _dummyAction(Ui::CreateChild<QAction>(parent.get())) {
+	st::photoEditorMenuCheckLabel)) {
 	ItemBase::enableMouseSelecting();
 	setPreventClose(true);
 	_text->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -96,14 +90,6 @@ CheckAction::CheckAction(
 
 void CheckAction::setChecked(bool checked) {
 	_check.setChecked(checked, anim::type::normal);
-}
-
-not_null<QAction*> CheckAction::action() const {
-	return _dummyAction;
-}
-
-bool CheckAction::isEnabled() const {
-	return true;
 }
 
 int CheckAction::contentHeight() const {
@@ -129,7 +115,7 @@ public:
 	ShapeAction(
 		not_null<Ui::Menu::Menu*> parent,
 		const style::Menu &st,
-		not_null<QAction*> action,
+		const QString &text,
 		const style::icon *outline,
 		const style::icon *fill,
 		bool filled);
@@ -150,11 +136,11 @@ private:
 ShapeAction::ShapeAction(
 	not_null<Ui::Menu::Menu*> parent,
 	const style::Menu &st,
-	not_null<QAction*> action,
+	const QString &text,
 	const style::icon *outline,
 	const style::icon *fill,
 	bool filled)
-: Ui::Menu::Action(parent, st, action, nullptr, nullptr)
+: Ui::Menu::Action(parent, st, text, nullptr, nullptr, nullptr)
 , _outline(outline)
 , _fill(fill)
 , _filled(filled) {
@@ -176,7 +162,7 @@ void ShapeAction::setFilled(bool filled) {
 }
 
 void ShapeAction::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto selected = isSelected();
 	paintBackground(p, selected);
@@ -230,7 +216,7 @@ public:
 	RoundCheckAction(
 		not_null<Ui::Menu::Menu*> parent,
 		const style::Menu &st,
-		not_null<QAction*> action,
+		const QString &text,
 		bool checked);
 
 	void setChecked(bool checked);
@@ -247,9 +233,9 @@ private:
 RoundCheckAction::RoundCheckAction(
 	not_null<Ui::Menu::Menu*> parent,
 	const style::Menu &st,
-	not_null<QAction*> action,
+	const QString &text,
 	bool checked)
-: Ui::Menu::Action(parent, st, action, nullptr, nullptr)
+: Ui::Menu::Action(parent, st, text, nullptr, nullptr, nullptr)
 , _check(st::photoEditorMenuRoundCheck, [=] { update(); })
 , _checked(checked) {
 	_check.setChecked(checked, anim::type::instant);
@@ -270,7 +256,7 @@ void RoundCheckAction::setChecked(bool checked) {
 }
 
 void RoundCheckAction::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 
 	const auto selected = isSelected();
 	paintBackground(p, selected);
@@ -355,7 +341,7 @@ void EdgeButton::init() {
 
 	paintRequest(
 	) | rpl::on_next([=] {
-		Painter p(this);
+		auto p = QPainter(this);
 
 		if (isOver()) {
 			p.drawImage(_rippleRect.topLeft(), bg);
@@ -525,7 +511,7 @@ public:
 
 protected:
 	void paintEvent(QPaintEvent *e) override {
-		auto p = Painter(this);
+		auto p = QPainter(this);
 		paintRipple(p, st().rippleAreaPosition);
 		const auto last = std::max(_icon->framesCount() - 1, 1);
 		const auto progress = _icon->frameIndex() / float64(last);
@@ -1159,7 +1145,7 @@ void PhotoEditorControls::showShapesMenu() {
 		auto item = base::make_unique_q<ShapeAction>(
 			menu->menu(),
 			menu->st().menu,
-			new QAction(text, menu),
+			text,
 			outline,
 			fill,
 			_shapesFilled);
@@ -1204,7 +1190,7 @@ void PhotoEditorControls::showShapesMenu() {
 	auto filled = base::make_unique_q<RoundCheckAction>(
 		menu->menu(),
 		menu->st().menu,
-		new QAction(tr::lng_photo_editor_shape_filled(tr::now), menu),
+		tr::lng_photo_editor_shape_filled(tr::now),
 		_shapesFilled);
 	const auto filledRaw = filled.get();
 	filled->setActionTriggered([=] {

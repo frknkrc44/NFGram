@@ -13,7 +13,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "settings/settings_key_navigation.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/premium_graphics.h"
-#include "ui/effects/premium_top_bar.h"
+#include "ui/effects/premium_star_particles.h"
 #include "ui/text/text_entity.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/widgets/buttons.h"
@@ -34,6 +34,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_widgets.h"
 
 #include <QAction>
+#include <QtSvg/QSvgRenderer>
 
 namespace Settings {
 namespace {
@@ -133,14 +134,14 @@ HighlightOverlay::HighlightOverlay(
 		switch (_args.shape) {
 		case HighlightShape::Rect:
 			if (_args.radius > 0) {
-				PainterHighQualityEnabler hq(p);
+				auto hq = PainterHighQualityEnabler(p);
 				p.drawRoundedRect(r, _args.radius, _args.radius);
 			} else {
 				p.drawRect(r);
 			}
 			break;
 		case HighlightShape::Ellipse:
-			PainterHighQualityEnabler hq(p);
+			auto hq = PainterHighQualityEnabler(p);
 			p.drawEllipse(r);
 			break;
 		}
@@ -325,6 +326,22 @@ void RevealWidget(not_null<QWidget*> target, int margin) {
 	}
 }
 
+HighlightRegistry::HighlightRegistry(QString controlId)
+: controlId(std::move(controlId)) {
+}
+
+void HighlightRegistry::push_back(Entry entry) {
+	if (!controlId.isEmpty()) {
+		if (entry.first != controlId) {
+			return;
+		}
+		if (!entry.second.previewButton) {
+			entry.second.previewTitle = subsectionTitle;
+		}
+	}
+	_entries.push_back(std::move(entry));
+}
+
 HighlightArgs SubsectionTitleHighlight() {
 	const auto radius = st::roundRadiusSmall;
 	return { .margin = { -radius, 0, -radius, 0 }, .radius = radius };
@@ -400,7 +417,7 @@ void Icon::paint(QPainter &p, int x, int y) const {
 	if (_background) {
 		_background->paint(p, { { x, y }, _icon->size() });
 	} else if (_backgroundBrush) {
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		p.setPen(Qt::NoPen);
 		p.setBrush(_backgroundBrush->second);
 		p.drawRoundedRect(
@@ -565,33 +582,32 @@ SeparatedToggle AddSeparatedToggle(
 		not_null<Button*> button,
 		const style::SettingsButton &st,
 		bool checked) {
-	const auto container = button->parentWidget();
-	const auto toggle = Ui::CreateChild<Button>(container, nullptr, st);
+	auto padding = st.padding;
+	padding.setRight(st::rightsButtonToggleWidth + st::lineWidth);
+	button->setPaddingOverride(padding);
+	const auto toggle = Ui::CreateChild<Button>(button.get(), nullptr, st);
 	const auto checkView = button->lifetime().make_state<Ui::ToggleView>(
 		st.toggle,
 		checked,
 		[=] { toggle->update(); });
 
-	const auto separator = Ui::CreateChild<Ui::RpWidget>(container);
+	const auto separator = Ui::CreateChild<Ui::RpWidget>(button.get());
 	separator->paintRequest(
 	) | rpl::on_next([=, bg = st.textBgOver] {
 		auto p = QPainter(separator);
 		p.fillRect(separator->rect(), bg);
 	}, separator->lifetime());
 	const auto separatorHeight = 2 * st.toggle.border + st.toggle.diameter;
-	button->geometryValue(
-	) | rpl::on_next([=](const QRect &r) {
+	button->sizeValue(
+	) | rpl::on_next([=](QSize size) {
 		const auto width = st::rightsButtonToggleWidth;
-		toggle->setGeometry(
-			r.x() + r.width() - width,
-			r.y(),
+		toggle->resize(width, size.height());
+		toggle->moveToRight(0, 0, size.width());
+		separator->resize(st::lineWidth, separatorHeight);
+		separator->moveToRight(
 			width,
-			r.height());
-		separator->setGeometry(
-			toggle->x() - st::lineWidth,
-			r.y() + (r.height() - separatorHeight) / 2,
-			st::lineWidth,
-			separatorHeight);
+			(size.height() - separatorHeight) / 2,
+			size.width());
 	}, toggle->lifetime());
 
 	const auto checkWidget = Ui::CreateChild<Ui::RpWidget>(toggle);
@@ -805,31 +821,27 @@ void AddPremiumStar(
 	const auto &buttonSt = button->st();
 	const auto fullHeight = buttonSt.height
 		+ rect::m::sum::v(buttonSt.padding);
-	using MiniStars = Ui::Premium::ColoredMiniStars;
-	const auto ministars = button->lifetime().make_state<MiniStars>(
-		ministarsContainer,
-		false);
-	ministars->setColorOverride(stops);
-
-	const auto isPausedValue
-		= button->lifetime().make_state<rpl::variable<bool>>(isPaused());
-	isPausedValue->value() | rpl::on_next([=](bool value) {
-		ministars->setPaused(value);
-	}, ministarsContainer->lifetime());
-
-	ministarsContainer->paintRequest(
-	) | rpl::on_next([=] {
-		(*isPausedValue) = isPaused();
-		auto p = QPainter(ministarsContainer);
-		{
-			constexpr auto kScale = 0.35;
-			const auto r = ministarsContainer->rect();
-			p.translate(r.center());
-			p.scale(kScale, kScale);
-			p.translate(-r.center());
-		}
-		ministars->paint(p);
-	}, ministarsContainer->lifetime());
+	ministarsContainer->resize(fullHeight, fullHeight);
+	using Particles = Ui::Premium::StarParticles;
+	constexpr auto kParticleCount = 16;
+	auto &lifetime = ministarsContainer->lifetime();
+	const auto particles = lifetime.make_state<Particles>(
+		[=](const QRect &) { ministarsContainer->update(); },
+		kParticleCount);
+	particles->setColors(stops.front().second, stops.back().second);
+	if (credits) {
+		particles->setGlyph(Particles::Glyph::Star);
+	}
+	ministarsContainer->paintOn([=](QPainter &p) {
+		constexpr auto kParticleScale = 0.5;
+		const auto field = QRectF(ministarsContainer->rect());
+		p.translate(field.center());
+		p.scale(kParticleScale, kParticleScale);
+		p.translate(-field.center());
+		p.setRenderHint(QPainter::SmoothPixmapTransform);
+		particles->setPaused(isPaused() || anim::Disabled());
+		particles->paint(p, field);
+	});
 
 	const auto badge = Ui::CreateChild<Ui::RpWidget>(button.get());
 
@@ -862,12 +874,10 @@ void AddPremiumStar(
 				+ (st::menuIconShop.width() - badge->width()) / 2,
 			(s.height() - badge->height()) / 2);
 		ministarsContainer->moveToLeft(
-			badge->x() - (fullHeight - badge->height()) / 2,
+			button->st().iconLeft
+				+ (st::menuIconShop.width() - fullHeight) / 2,
 			0);
 	}, badge->lifetime());
-
-	ministarsContainer->resize(fullHeight, fullHeight);
-	ministars->setCenter(ministarsContainer->rect());
 }
 
 SectionSearchRow CreateSectionSearchRow(

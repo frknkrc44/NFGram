@@ -17,6 +17,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "core/application.h"
 #include "core/changelogs.h"
 #include "core/click_handler_types.h"
+#include "core/core_settings.h"
 #include "core/update_channel.h"
 #include "core/update_keys.h"
 #include "core/update_unpack.h"
@@ -58,7 +59,6 @@ extern "C" {
 #include <openssl/rsa.h>
 #include <openssl/pem.h>
 #include <openssl/bio.h>
-#include <openssl/err.h>
 } // extern "C"
 
 #ifndef Q_OS_WIN
@@ -122,6 +122,10 @@ inline auto MakeBIO(const void *buf, int len) {
 	return std::unique_ptr<BIO, BIODeleter>{
 		BIO_new_mem_buf(buf, len),
 	};
+}
+
+[[nodiscard]] bool HttpGoesAroundProxy() {
+	return IsAppLaunched() && App().settings().proxy().isMtprotoOnly();
 }
 
 class Checker : public base::has_weak_ptr {
@@ -321,7 +325,7 @@ std::shared_ptr<Updater> GetUpdaterInstance() {
 		if (const auto session = account->maybeSession()) {
 			const auto channel = session->data().channelLoaded(
 				ChannelId(BareId(CanaryPrivateChannelId)));
-			if (channel && channel->amIn()) {
+			if (channel && channel->amParticipant()) {
 				return base::make_weak(session);
 			}
 		}
@@ -1199,7 +1203,7 @@ void MtpChecker::startCanary() {
 			? session->data().channelLoaded(
 				ChannelId(BareId(CanaryPrivateChannelId)))
 			: nullptr;
-		if (!channel || !channel->amIn()) {
+		if (!channel || !channel->amParticipant()) {
 			LOG(("Update Error: Canary private channel is not available."));
 			crl::on_main(this, [=] { fail(); });
 			return;
@@ -1513,20 +1517,23 @@ void FlatpakLoader::startLoading() {
 		return;
 	}
 
-	_monitor.call_update(
-		base::Platform::XDP::ParentWindowID(),
-		GLib::Variant::new_array(
-			GLib::VariantType::new_("{sv}"),
-			{}),
-		crl::guard(this, [=](GObject::Object, Gio::AsyncResult res) {
-			const auto result = _monitor.call_close_finish(res);
-			if (!result) {
-				Gio::DBusErrorNS_::strip_remote_error(result.error());
-				LOG(("Update Error: %1").arg(
-					result.error().message_().c_str()));
-				threadSafeFailed();
-			}
-		}));
+	base::Platform::XDP::ParentWindowID(crl::guard(this, [=](
+			std::string parentWindowId) {
+		_monitor.call_update(
+			parentWindowId,
+			GLib::Variant::new_array(
+				GLib::VariantType::new_("{sv}"),
+				{}),
+			crl::guard(this, [=](GObject::Object, Gio::AsyncResult res) {
+				const auto result = _monitor.call_update_finish(res);
+				if (!result) {
+					Gio::DBusErrorNS_::strip_remote_error(result.error());
+					LOG(("Update Error: %1").arg(
+						result.error().message_().c_str()));
+					threadSafeFailed();
+				}
+			}));
+	}));
 }
 
 FlatpakLoader::~FlatpakLoader() {
@@ -1630,6 +1637,7 @@ private:
 	void handleFailed();
 	void handleReady();
 	void scheduleNext();
+	void proxyChanged();
 
 	bool _testing = false;
 	Action _action = Action::Waiting;
@@ -1647,6 +1655,7 @@ private:
 	bool _usingMtprotoLoader = (cAlphaVersion() != 0);
 	base::weak_ptr<Main::Session> _session;
 
+	rpl::lifetime _proxyLifetime;
 	rpl::lifetime _lifetime;
 
 };
@@ -1732,6 +1741,17 @@ void Updater::scheduleNext() {
 		Local::writeSettings();
 		start(true);
 	}
+}
+
+void Updater::proxyChanged() {
+	if (_httpImplementation.failed
+		|| !HttpGoesAroundProxy()
+		|| (_action != Action::Checking && _action != Action::Loading)) {
+		return;
+	}
+	stop();
+	cSetLastUpdateCheck(0);
+	start(false);
 }
 
 auto Updater::state() const -> State {
