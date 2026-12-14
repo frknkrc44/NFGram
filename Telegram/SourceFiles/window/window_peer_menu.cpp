@@ -149,7 +149,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_wallet.h"
 #include "styles/style_window.h" // st::windowMinWidth
 
-#include <QAction>
 #include <QtWidgets/QApplication>
 #include <QtGui/QClipboard>
 #include <api/api_text_entities.h>
@@ -3398,13 +3397,13 @@ base::weak_qptr<Ui::BoxContent> ShowOldForwardMessagesBox(
 				auto item = base::make_unique_q<Menu::ItemWithCheck>(
 					state->menu->menu(),
 					st::popupMenuWithIcons.menu,
-					Ui::CreateChild<QAction>(state->menu->menu().get()),
+					QString(),
+					nullptr,
 					nullptr,
 					nullptr);
 				std::move(
 					text
-				) | rpl::on_next([action = item->action()](
-						QString text) {
+				) | rpl::on_next([action = item.get()](QString text) {
 					action->setText(text);
 				}, item->lifetime());
 				item->init(checked);
