@@ -53,9 +53,63 @@ jobs:
           submodules: recursive
 
       - name: Pull Docker
+        id: image
         run: |
           docker pull ghcr.io/telegramdesktop/tdesktop/centos_env
           docker tag ghcr.io/telegramdesktop/tdesktop/centos_env $IMAGE_TAG
+          id=$(docker image inspect --format '{{.Id}}' $IMAGE_TAG)
+          echo "id=${id:7:12}" >> $GITHUB_OUTPUT
+
+      - name: Read tg_owt pin
+        id: pin
+        run: |
+          pin=$(sed -n '/^git init tg_owt$/,/^git reset --hard/p' \
+            Telegram/build/docker/centos_env/Dockerfile \
+            | sed -n 's/^git fetch --depth=1 origin //p')
+          test -n "$pin"
+          echo "value=$pin" >> $GITHUB_OUTPUT
+
+      - name: Restore tg_owt
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/tg_owt-prefix
+          key: tg_owt-${{ steps.pin.outputs.value }}-${{ steps.image.outputs.id }}
+
+      - name: Build tg_owt
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          TG_OWT_PIN: ${{ steps.pin.outputs.value }}
+        run: |
+          mkdir -p ${{ runner.temp }}/tg_owt-prefix
+          docker run --rm \
+          -u $(id -u) \
+          -e HOME=/tmp \
+          -e TG_OWT_PIN \
+          -v ${{ runner.temp }}/tg_owt-prefix:/tg_owt-prefix \
+          $IMAGE_TAG \
+          bash -c '
+            set -e
+            cd /tmp
+            git init tg_owt
+            cd tg_owt
+            git remote add origin https://github.com/desktop-app/tg_owt.git
+            git fetch --depth=1 origin "$TG_OWT_PIN"
+            git reset --hard FETCH_HEAD
+            git submodule update --init --recursive --depth=1
+            cmake -B build . \
+              -DTG_OWT_DLOPEN_PIPEWIRE=ON \
+              -DCMAKE_INSTALL_PREFIX=/tg_owt-prefix
+            cmake --build build -j"$(nproc)"
+            cmake --install build
+          '
+
+      - name: Save tg_owt
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/tg_owt-prefix
+          key: tg_owt-${{ steps.pin.outputs.value }}-${{ steps.image.outputs.id }}
 
       - name: Build Telegram Desktop
         run: |
@@ -64,9 +118,11 @@ jobs:
           docker run --rm \
           -u $(id -u) \
           -v $PWD:/usr/src/tdesktop \
+          -v ${{ runner.temp }}/tg_owt-prefix:/tg_owt-prefix \
           -e CONFIG=${{ env.BUILD_TYPE }} \
           $IMAGE_TAG \
           /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
+          -D CMAKE_PREFIX_PATH=/tg_owt-prefix \
           -D CMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
           -D CMAKE_C_FLAGS_RELEASE="-O3 -s" \
           -D CMAKE_CXX_FLAGS_RELEASE="-O3 -s" \
