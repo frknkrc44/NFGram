@@ -274,7 +274,9 @@ public:
 	int accessibilityChildColumnCount(int row) const override;
 	QAccessible::Role accessibilityChildSubItemRole() const override;
 	QString accessibilityChildSubItemName(int row, int column) const override;
-	QString accessibilityChildSubItemValue(int row, int column) const override;
+	QString accessibilityChildSubItemDescription(
+		int row,
+		int column) const override;
 	bool accessibilityChildSupportsActions(int index) const override;
 	quintptr accessibilityChildIdentity(int index) const override;
 	int accessibilityChildIndexByIdentity(quintptr identity) const override;
@@ -350,6 +352,9 @@ private:
 	Main::Session &session() const;
 
 	void dialogRowReplaced(Row *oldRow, Row *newRow);
+	void replaceFilterResult(
+		std::vector<FilterResult>::iterator first,
+		Row *newRow);
 
 	void setState(WidgetState state);
 	void editOpenedFilter();
@@ -535,8 +540,7 @@ private:
 	[[nodiscard]] bool archiveSearchActive() const;
 	[[nodiscard]] bool communitySearchActive() const;
 	void updateSearchIn();
-	void repaintSearchResult(int index);
-	void repaintPreviewResult(int index);
+	void repaintSearchResult(FakeRow *row, bool preview);
 
 	[[nodiscard]] bool computeSearchWithPostsPreview() const;
 

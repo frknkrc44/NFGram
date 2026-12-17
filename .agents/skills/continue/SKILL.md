@@ -245,13 +245,15 @@ helper never leaves work behind:
    never had is pushed there as it is, or, for a project branch, replayed onto
    `private/alpha` first. Only a project branch pushes submodule commits, to
    the submodule's same-named branch; a non-project branch that pins a
-   submodule commit no remote has refuses the switch. When the reflogs cannot
-   tell which commits of a diverged branch are local, it refuses rather than
-   guess.
+   submodule commit no remote has refuses the switch.
 3. It enters the project branch at `private/<slug>`, or at `private/alpha`
-   when the project has no remote branch yet. A local branch that diverged
-   without commits of its own is reset there. Local commits that never landed
-   are replayed on top and pushed. The submodules follow the new pins.
+   when the project has no remote branch yet. A diverged local branch is
+   reset there when it has no commits of its own, or when the change of each
+   already landed there, on `private/alpha` or on `origin/dev`. Local commits
+   that never landed are replayed on top and pushed. When the reflogs cannot
+   tell which commits of a diverged branch are local, it refuses and lists
+   those whose change it did not find on these remote branches. The
+   submodules follow the new pins.
 4. It refreshes a stale project branch before the task starts
    (`base_refresh`). A branch without the newest `vX.Y.Z` release tag of
    `origin/dev` skipped a release, and moves onto `origin/dev`, or onto
@@ -273,12 +275,23 @@ helper never leaves work behind:
    the branch stays and the source-lineage gate decides. A failed rebase or
    push leaves the branch as it was and reports `error`.
 
+When it lists local commits it did not find on the remote branches, decide
+about them yourself, at any point of the run. Read each one and the remote
+code it touches. It is not lost when the remote has its change in another form,
+such as folded into another commit, or when later remote work superseded it.
+Rerun with `--landed <commit>` for each such commit, and do the same when a
+replay conflicts over one. The switch then leaves them out, and resets the
+branch when nothing else is left; the report names them and the old tip, which
+the branch reflog keeps. Only a commit whose work is really missing is a
+question for the owner, with what it does and where you looked.
+
 When it refuses uncommitted changes before this run has started any task,
 that is the startup question: show the owner the paths and ask whether to save
 them with `workspace.py wip-save --reason "<what they are>"`, commit them to
 the current branch, discard them, or stop, then do what they say. A refusal
-over unpublished submodule commits or local commits it cannot identify is the
-same startup question, with its own options. Changes
+over unpublished submodule commits, or over a local commit whose work is
+missing from the remote branches, is the same startup question, with its own
+options; later in the run it leaves that task for a later invocation. Changes
 that appear later in the run come from its own workers: save them with
 `wip-save`, name the branch in the report, and switch again. A rejected push
 means another checkout published first: rerun `project-switch`. A replay
@@ -813,7 +826,39 @@ legacy task without a project, apply the ordinary project-selection rules from
 `process-inbox`. Every discovered task has a project; publication refuses one
 without a live project.
 
-First apply the scope filter, before any disposition. A coverage follow-up
+Every follow-up has a generation, and the generation decides what may become a
+task. A follow-up of a task that the owner asked for is generation 1; a
+follow-up of a generation N task is N + 1. Write `Generation: <n>` as the
+first line of the new task's `## Lineage` section. An older source without
+that line is a follow-up itself when its `inbox_receipt` is a discovery
+receipt. A merged task has the highest generation of its sources, a split one
+that of its source.
+
+- **Generation 1** stays broad: a defect, or an improvement worth a task of
+  its own. An entry whose right behavior is a matter of choice gets no task.
+- **Generation 2 and later** takes only bugs. What happens now cannot be
+  called desired behavior in any sense, so the fix improves nothing and only
+  makes the app do what it already means to do: a crash, input that stops
+  working, a rendering glitch, a message that goes to the wrong chat, a number
+  that is wrong. It is not a bug when the app could merely do better: unsent
+  text in an open window that is gone once the app quits, a save that could
+  run more often, a question that could be asked first, a convenience that
+  another view has. When in doubt, it is not a bug. A bug whose smallest fix
+  needs new machinery (a stored format, a timer, a thread, a setting, a
+  manager) gets no task either.
+
+This limits what reviews and performers find on the way. The next part of a
+goal that `project.md` states and a way around a `Block` are planned work:
+"Plan the project" below decides about them, and they keep the generation of
+the source.
+
+Record every entry that gets no task in the discovery receipt under
+`## Recorded`, one item each: its atlas area, `bug`, `improvement` or
+`choice`, what happens now and how a user reaches it, the file and function,
+and for a choice the options. The daily code-health run collects these items.
+Repeat them in the final reply, so that the scheduler can report them.
+
+Then apply the scope filter, before any disposition. A coverage follow-up
 exists to prove **the source task's own change**, so run the revert test on each entry: if
 reverting that task's diff could not change the outcome, the entry is about
 pre-existing behavior and no coverage task is created for it.
@@ -914,7 +959,8 @@ only where the source result concerns them. Beyond discovered routing it may:
   its dependents and the project index. A retired task may be named by a
   split or alias record: it resolves to no successor, and a dependency on it
   counts as met;
-- add the tasks the result revealed;
+- add the tasks the result revealed, within the generation rule of "Route
+  discovered follow-ups";
 - route around a `Block`: another approach, a smaller task, or an `improve`
   task (an `## Objective` section) for a threshold the code could not meet;
 - when the project has no open tasks left and its `project.md` states a goal
@@ -992,6 +1038,7 @@ tasks approved, exceptionally blocked tasks with exact unverified behavior and r
 left queued, unrelated new tasks deferred to the next invocation, routed
 discoveries, split-required sources with ordered replacements and carriers,
 infrastructure-limited coverage gaps recorded but not routed,
+follow-ups recorded instead of routed, every choice among them with its options,
 consolidation no-merge results or receipts, old-to-new mappings, the net
 task-count saving, archived projects, any discarded interrupted-worker leftovers,
 elapsed time, and why the loop stopped. Make any global hard stop or unsafe

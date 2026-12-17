@@ -455,6 +455,7 @@ HistoryInner::HistoryInner(
 			update();
 		}
 	}, lifetime());
+	Dialogs::Ui::SubscribeToVideoUserpicsPowerSaving(this, &_videoUserpics);
 
 	using PlayRequest = ChatHelpers::EmojiInteractionPlayRequest;
 	_controller->emojiInteractions().playRequests(
@@ -2421,6 +2422,8 @@ std::unique_ptr<QMimeData> HistoryInner::prepareDrag() {
 		}
 		return TextForMimeData();
 	}();
+	const auto forwardSelection = uponSelected
+		&& (_selected.size() == 1 || !_controller->adaptive().isOneColumn());
 	if (auto mimeData = TextUtilities::MimeDataFromText(selectedText)) {
 		updateDragSelection(nullptr, nullptr, false);
 		_selectScroll.cancel();
@@ -2428,7 +2431,7 @@ std::unique_ptr<QMimeData> HistoryInner::prepareDrag() {
 		if (!urls.isEmpty()) {
 			mimeData->setUrls(urls);
 		}
-		if (uponSelected && !_controller->adaptive().isOneColumn()) {
+		if (forwardSelection) {
 			auto selectedState = getSelectionState();
 			if (selectedState.count > 0 && selectedState.count == selectedState.canForwardCount) {
 				session().data().setMimeForwardIds(
@@ -2445,9 +2448,7 @@ std::unique_ptr<QMimeData> HistoryInner::prepareDrag() {
 			return nullptr;
 		}
 		auto forwardIds = MessageIdsList();
-		const auto tryForwardSelection = uponSelected
-			&& !_controller->adaptive().isOneColumn();
-		const auto forwardSelectionState = tryForwardSelection
+		const auto forwardSelectionState = forwardSelection
 			? getSelectionState()
 			: HistoryView::TopBarWidget::SelectedState();
 		if (forwardSelectionState.count > 0
@@ -3829,11 +3830,15 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 			if (item && !Ui::SkipTranslate(selectedText.rich)) {
 				const auto peer = item->history()->peer;
 				_menu->addAction(tr::lng_context_translate_selected({}), [=] {
+					const auto text = getSelectedText().rich;
+					if (text.empty()) {
+						return;
+					}
 					_controller->show(Box(
 						Ui::TranslateBox,
 						peer,
 						MsgId(),
-						selectedText.rich,
+						text,
 						hasCopyRestrictionForSelected()));
 				}, &st::menuIconTranslate);
 			}
@@ -3896,11 +3901,11 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 							_controller,
 							!pollOptionLink.isEmpty(),
 							canViewMessageStats(item));
-					} else if (const auto contact = media->sharedContact()) {
-						const auto phone = contact->phoneNumber;
-						_menu->addAction(tr::lng_profile_copy_phone(tr::now), [=] {
-							QGuiApplication::clipboard()->setText(phone);
-						}, &st::menuIconCopy);
+					} else if (media->sharedContact()) {
+						HistoryView::AddContactActions(
+							_menu,
+							item,
+							controller);
 					} else if (media->gift()) {
 						HistoryView::AddGiftMessageAction(
 							_menu,
@@ -3933,9 +3938,9 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 							&st::menuIconCopy);
 					}
 					if ((!item->translation() || !_history->translatedTo())
-						&& (view->hasVisibleText() || mediaHasTextForCopy)) {
+						&& (view->hasVisibleText() || mediaHasTextForCopy)
+						&& item->computeUnavailableReason().isEmpty()) {
 						const auto peer = item->history()->peer;
-						const auto itemId = item->id;
 						const auto translate = mediaHasTextForCopy
 							? (HistoryView::TransribedText(item)
 								.append('\n')
@@ -3944,10 +3949,15 @@ void HistoryInner::showContextMenu(QContextMenuEvent *e, bool showFromTouch) {
 						if (!translate.text.isEmpty()
 							&& !Ui::SkipTranslate(translate)) {
 							_menu->addAction(tr::lng_context_translate(tr::now), [=] {
+								const auto item = session->data().message(itemId);
+								if (!item
+									|| !item->computeUnavailableReason().isEmpty()) {
+									return;
+								}
 								_controller->show(Box(
 									Ui::TranslateBox,
 									peer,
-									mediaHasTextForCopy ? MsgId() : itemId,
+									mediaHasTextForCopy ? MsgId() : itemId.msg,
 									translate,
 									hasRestriction));
 							}, &st::menuIconTranslate);
@@ -7175,7 +7185,7 @@ QAccessible::Role HistoryInner::accessibilityChildSubItemRole() const {
 	return QAccessible::Cell;
 }
 
-QString HistoryInner::accessibilityChildSubItemName(
+QString HistoryInner::accessibilityChildSubItemDescription(
 		int row,
 		int column) const {
 	const auto barIndex = accessibilityUnreadBarIndex();
@@ -7189,7 +7199,7 @@ QString HistoryInner::accessibilityChildSubItemName(
 	return HistoryView::MessageSubItemLabel(active[column]);
 }
 
-QString HistoryInner::accessibilityChildSubItemValue(
+QString HistoryInner::accessibilityChildSubItemName(
 		int row,
 		int column) const {
 	const auto barIndex = accessibilityUnreadBarIndex();

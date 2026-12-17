@@ -530,7 +530,7 @@ if customRunCommand:
 stage('patches', """
     git clone https://github.com/desktop-app/patches.git
     cd patches
-    git checkout 9fe617ab53d7699e9f7d39c6f6f4104b1b48e50b
+    git checkout 6231b18bad78c74d389b796afa65708b3a5d7c2d
 mac:
     sed -i '' "s/10.13/$MACOSX_DEPLOYMENT_TARGET/g" macos_meson_*.txt
     git clone https://github.com/desktop-app/qt6_highsierra_patches.git qt6_highsierra
@@ -1279,10 +1279,6 @@ win:
     git clone -b n12.1.14.0 https://github.com/FFmpeg/nv-codec-headers.git
 """)
 
-stage('regex', """
-    git clone -b boost-1.92.0 https://github.com/boostorg/regex.git
-""")
-
 stage('ffmpeg', """
     git clone -b release/8.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg
     cd ffmpeg
@@ -2004,9 +2000,11 @@ win_mac:
     git apply ../patches/wallet-engine.patch
 """)
 
-tinyasrRevision = 'e034289132667fa8e87dd8d474a4dc59d447b2dc'
+# Re-fetch both crates once because the old CI prune stripped their sources.
+tinyasrRevision = 'bd8e59900de75a18ce1dc0041d6afb703a53c117'
 tinylidRevision = 'dc720ee2289ff0cbf5959a888294be1b928ac072'
 stage('tinyasr', """
+version: 2
     git init tinyasr
     cd tinyasr
     git remote add origin https://github.com/dkaraush/tinyasr.git
@@ -2016,6 +2014,7 @@ stage('tinyasr', """
 """)
 
 stage('tinylid', """
+version: 2
     git init tinylid
     cd tinylid
     git remote add origin https://github.com/dkaraush/tinylid.git

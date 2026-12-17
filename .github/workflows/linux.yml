@@ -53,96 +53,18 @@ jobs:
           submodules: recursive
 
       - name: Pull Docker
-        id: image
         run: |
           docker pull ghcr.io/telegramdesktop/tdesktop/centos_env
           docker tag ghcr.io/telegramdesktop/tdesktop/centos_env $IMAGE_TAG
-          id=$(docker image inspect --format '{{.Id}}' $IMAGE_TAG)
-          echo "id=${id:7:12}" >> $GITHUB_OUTPUT
-
-      - name: Read pins
-        id: pin
-        run: |
-          pin=$(sed -n '/^git init tg_owt$/,/^git reset --hard/p' \
-            Telegram/build/docker/centos_env/Dockerfile \
-            | sed -n 's/^git fetch --depth=1 origin //p')
-          pipewire=$(sed -n 's#^git clone -b \([^ ]*\) --depth=1 https://github.com/PipeWire/pipewire.git$#\1#p' \
-            Telegram/build/docker/centos_env/Dockerfile)
-          test -n "$pin" && test -n "$pipewire"
-          echo "value=$pin" >> $GITHUB_OUTPUT
-          echo "pipewire=$pipewire" >> $GITHUB_OUTPUT
-
-      - name: Restore tg_owt
-        id: cache
-        uses: actions/cache/restore@v6
-        with:
-          path: ${{ runner.temp }}/tg_owt-prefix
-          key: tg_owt-${{ steps.pin.outputs.value }}-${{ steps.pin.outputs.pipewire }}-${{ steps.image.outputs.id }}
-
-      - name: Build tg_owt
-        if: steps.cache.outputs.cache-hit != 'true'
-        env:
-          TG_OWT_PIN: ${{ steps.pin.outputs.value }}
-          PIPEWIRE_VERSION: ${{ steps.pin.outputs.pipewire }}
-        run: |
-          mkdir -p ${{ runner.temp }}/tg_owt-prefix
-          docker run --rm \
-          -u 0 \
-          -e HOME=/tmp \
-          -e TG_OWT_PIN \
-          -e PIPEWIRE_VERSION \
-          -e HOST_UID=$(id -u) \
-          -v ${{ runner.temp }}/tg_owt-prefix:/tg_owt-prefix \
-          $IMAGE_TAG \
-          bash -c '
-            set -e
-            cd /tmp
-            git clone -b "$PIPEWIRE_VERSION" --depth=1 \
-              https://github.com/PipeWire/pipewire.git
-            cd pipewire
-            meson build \
-              --buildtype=plain \
-              -Dtests=disabled \
-              -Dexamples=disabled \
-              -Dspa-plugins=disabled \
-              -Dsession-managers=
-            meson compile -C build
-            meson install -C build
-            cd ..
-            rm -rf pipewire
-            git init tg_owt
-            cd tg_owt
-            git remote add origin https://github.com/desktop-app/tg_owt.git
-            git fetch --depth=1 origin "$TG_OWT_PIN"
-            git reset --hard FETCH_HEAD
-            git submodule update --init --recursive --depth=1
-            cmake -B build . \
-              -DTG_OWT_DLOPEN_PIPEWIRE=ON \
-              -DCMAKE_INSTALL_PREFIX=/tg_owt-prefix
-            cmake --build build -j"$(nproc)"
-            cmake --install build
-            chown -R "$HOST_UID" /tg_owt-prefix
-          '
-
-      - name: Save tg_owt
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: ${{ runner.temp }}/tg_owt-prefix
-          key: tg_owt-${{ steps.pin.outputs.value }}-${{ steps.pin.outputs.pipewire }}-${{ steps.image.outputs.id }}
 
       - name: Build Telegram Desktop
         run: |
-          mkdir -p ${{ runner.temp }}/.tdesktop-cache
-
           docker run --rm \
           -u $(id -u) \
           -v $PWD:/usr/src/tdesktop \
-          -v ${{ runner.temp }}/tg_owt-prefix:/tg_owt-prefix \
           -e CONFIG=${{ env.BUILD_TYPE }} \
           $IMAGE_TAG \
           /usr/src/tdesktop/Telegram/build/docker/centos_env/build.sh \
-          -D CMAKE_PREFIX_PATH=/tg_owt-prefix \
           -D CMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} \
           -D CMAKE_C_FLAGS_RELEASE="-O3 -s" \
           -D CMAKE_CXX_FLAGS_RELEASE="-O3 -s" \

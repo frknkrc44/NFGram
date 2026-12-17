@@ -48,7 +48,7 @@ parts:
       - CARGO_PROFILE_RELEASE_LTO: 'off'
       - CARGO_PROFILE_RELEASE_PANIC: unwind
     build-packages:
-      - libboost-regex-dev
+      - libboost-dev
       - libheif-dev
       - libjxl-dev
       - liblz4-dev
@@ -167,7 +167,7 @@ parts:
   patches:
     source: https://github.com/desktop-app/patches.git
     source-depth: 1
-    source-commit: 9fe617ab53d7699e9f7d39c6f6f4104b1b48e50b
+    source-commit: 6231b18bad78c74d389b796afa65708b3a5d7c2d
     plugin: nil
     override-pull: |
       craftctl default
@@ -596,7 +596,7 @@ parts:
       git init .
       git remote add origin https://github.com/dkaraush/tinyasr.git
       git sparse-checkout set --cone include src
-      git fetch --depth=1 --filter=blob:none origin e034289132667fa8e87dd8d474a4dc59d447b2dc
+      git fetch --depth=1 --filter=blob:none origin bd8e59900de75a18ce1dc0041d6afb703a53c117
       git checkout FETCH_HEAD
     prime: [-./*]
 

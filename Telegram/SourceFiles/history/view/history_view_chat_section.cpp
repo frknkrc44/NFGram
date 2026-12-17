@@ -374,6 +374,7 @@ ChatWidget::ChatWidget(
 		.unavailableEmojiPasted = [=](not_null<DocumentData*> emoji) {
 			listShowPremiumToast(emoji);
 		},
+		.gifCaptionRequested = [=] { closeModesHidingComposer(); },
 		.mode = ComposeControls::Mode::Normal,
 		.sendMenuDetails = [=] { return sendMenuDetails(); },
 		.regularWindow = controller,
@@ -773,6 +774,9 @@ ChatWidget::ChatWidget(
 			&& (action.replyTo.topicRootId == _repliesRootId)
 			&& (action.replyTo.monoforumPeerId == _monoforumPeerId);
 	}) | rpl::on_next([=](const Api::SendAction &action) {
+		if (_composeControls->applySentRichDraft()) {
+			refreshTopBarActiveChat(); // makes the composer show the field
+		}
 		if (!action.replaceMediaOf) {
 			const auto lastKeyboardUsed = lastForceReplyReplied(
 				action.replyTo.messageId);
@@ -781,11 +785,14 @@ ChatWidget::ChatWidget(
 					== _composeControls->draftReplyingToMessage().messageId);
 			auto cancelledReply = false;
 			auto cancelledSuggest = false;
-			if (action.options.scheduled || !_justMarkingAsRead) {
+			if (!action.options.skipComposerCleanup
+				&& !action.keepReply
+				&& (action.options.scheduled || !_justMarkingAsRead)) {
 				if (replyMatches || lastKeyboardUsed) {
 					cancelledReply = cancelReply(lastKeyboardUsed);
 				}
-				if (mode() == Mode::History) {
+				if (mode() == Mode::History
+					&& action.options.suggest == suggestOptions()) {
 					cancelledSuggest = cancelSuggestPost();
 				}
 			}
@@ -1012,6 +1019,7 @@ ChatWidget::ChatWidget(
 	}) | rpl::on_next([=](const Data::LocalDraftAddition &addition) {
 		_composeControls->applyLocalDraftAddition(addition);
 		refreshSuggestFromDraft();
+		refreshTopBarActiveChat();
 	}, lifetime());
 
 	session().changes().entryUpdates(
@@ -1115,7 +1123,6 @@ ChatWidget::~ChatWidget() {
 		_inner->setAboutView(nullptr);
 	}
 	_aboutView = nullptr;
-	_suggestOptions = nullptr;
 	_chooseTheme = nullptr;
 	base::take(_sendAction);
 	clearSupportPreloadRequest();
@@ -1338,7 +1345,9 @@ void ChatWidget::subscribeToTopic() {
 
 void ChatWidget::closeCurrent() {
 	const auto thread = controller()->windowId().chat();
-	if ((_sublist && thread == _sublist) || (_topic && thread == _topic)) {
+	if ((_sublist && thread == _sublist)
+		|| (_topic && thread == _topic)
+		|| (thread == _history.get() && mode() == Mode::History)) {
 		Core::App().closeWindow(&controller()->window());
 	} else {
 		controller()->showBackFromStack(Window::SectionShow(
@@ -1502,7 +1511,8 @@ Data::ForumTopic *ChatWidget::resolvedTopic() {
 	return forum->enforceTopicFor(rootId);
 }
 
-bool ChatWidget::monoforumReplyMissing() const {
+bool ChatWidget::monoforumReplyMissing(
+		std::optional<FullReplyTo> reply) const {
 	const auto channel = _peer->asChannel();
 	if (mode() != Mode::History
 		|| !channel
@@ -1510,8 +1520,10 @@ bool ChatWidget::monoforumReplyMissing() const {
 		|| channel->monoforumDisabled()) {
 		return false;
 	}
-	const auto reply = _composeControls->replyingToMessage();
-	return !reply.messageId || (reply.messageId.peer != _peer->id);
+	const auto id = reply
+		? reply->messageId
+		: _composeControls->replyingToMessage().messageId;
+	return !id || (id.peer != _peer->id);
 }
 
 bool ChatWidget::monoforumReplyRequired() const {
@@ -1700,6 +1712,7 @@ void ChatWidget::setupComposeControls() {
 
 	_composeControls->editMsgIdValue(
 	) | rpl::skip(1) | rpl::on_next([=](FullMsgId) {
+		invalidate_weak_ptrs(&_editPaymentGuard);
 		refreshCanSendMessages();
 		updateBotKeyboard();
 	}, lifetime());
@@ -1780,7 +1793,16 @@ void ChatWidget::setupComposeControls() {
 	_composeControls->setSendAsFileConfirmed(crl::guard(this, [=](
 			std::shared_ptr<Ui::PreparedBundle> bundle,
 			Api::SendOptions options) {
-		sendingFilesConfirmed(std::move(bundle), options);
+		options.suggest = suggestOptions();
+		sendingFilesConfirmed(std::move(bundle), options, replyTo());
+	}), [=](not_null<SendFilesBox*> box, Fn<void()> restoreText) {
+		_stash->setupBox(box, std::move(restoreText));
+	});
+	_composeControls->setSendAsFileReplyTo(crl::guard(this, [=] {
+		return SendFilesComposerReply{
+			.explicitReply = _composeControls->replyingToMessage().messageId,
+			.sendReply = replyTo().messageId,
+		};
 	}));
 
 	_composeControls->fileChosen(
@@ -2182,7 +2204,8 @@ bool ChatWidget::confirmSendingFiles(
 
 bool ChatWidget::confirmSendingFiles(
 		Ui::PreparedList &&list,
-		const QString &insertTextOnCancel) {
+		const QString &insertTextOnCancel,
+		const TextWithTags *caption) {
 	if (_composeControls->confirmMediaEdit(list)) {
 		return true;
 	} else if (monoforumReplyMissing() || showSendingFilesError(list)) {
@@ -2192,11 +2215,17 @@ bool ChatWidget::confirmSendingFiles(
 	auto box = Box<SendFilesBox>(
 		controller(),
 		std::move(list),
-		_composeControls->getTextWithAppliedMarkdown(),
+		caption ? *caption : _composeControls->getTextWithAppliedMarkdown(),
 		_peer,
 		Api::SendType::Normal,
 		sendMenuDetails());
 	box->setReplyTo(_composeControls->replyingToMessage());
+	box->setComposerReplyTo(crl::guard(this, [=] {
+		return SendFilesComposerReply{
+			.explicitReply = _composeControls->replyingToMessage().messageId,
+			.sendReply = replyTo().messageId,
+		};
+	}));
 	_sendFilesBox = box.data();
 
 	box->setConfirmedCallback(crl::guard(this, [=](
@@ -2207,13 +2236,10 @@ bool ChatWidget::confirmSendingFiles(
 				&& _composeControls->replyingToMessage().messageId) {
 			_composeControls->cancelReplyMessage();
 		}
-		sendingFilesConfirmed(std::move(bundle), options);
+		options.suggest = suggestOptions();
+		sendingFilesConfirmed(std::move(bundle), options, replyTo());
 	}));
-	box->setStashCallbacks(
-		crl::guard(this, [=] { return _stash->canTakeFromBox(); }),
-		crl::guard(this, [=](SendFilesStashed &&stashed) {
-			_stash->takeFromBox(std::move(stashed));
-		}));
+	_stash->setupBox(box.data());
 	box->setCancelledCallback(_composeControls->restoreTextCallback(
 		insertTextOnCancel));
 	box->takeTextWithTagsRequests() | rpl::on_next([=](TextWithTags &&text) {
@@ -2229,41 +2255,69 @@ bool ChatWidget::confirmSendingFiles(
 bool ChatWidget::checkSendPayment(
 		int messagesCount,
 		Api::SendOptions options,
-		Fn<void(int)> withPaymentApproved) {
+		Fn<void(int)> withPaymentApproved,
+		Fn<void(int)> resendDisplaced) {
 	return _sendPayment.check(
 		controller(),
 		_peer,
 		options,
 		messagesCount,
-		std::move(withPaymentApproved));
+		(withPaymentApproved
+			? crl::guard(this, std::move(withPaymentApproved))
+			: Fn<void(int)>()),
+		{},
+		std::move(resendDisplaced));
 }
 
 void ChatWidget::sendingFilesConfirmed(
 		std::shared_ptr<Ui::PreparedBundle> bundle,
-		Api::SendOptions options) {
-	if (monoforumReplyMissing() || showSendingFilesError(*bundle)) {
+		Api::SendOptions options,
+		FullReplyTo reply) {
+	const auto ephemeralReply = session().ephemeralMessages()
+		.isEphemeralBotReply(reply.messageId);
+	if (monoforumReplyMissing(reply)
+		|| Data::ShowSendError(
+			controller()->uiShow(),
+			_peer,
+			*bundle,
+			false,
+			ephemeralReply)) {
 		return;
 	}
-	const auto ephemeralReply = session().ephemeralMessages()
-		.isEphemeralBotReply(replyTo().messageId);
 	if (bundle->totalCount > 1 && ephemeralReply) {
 		controller()->showToast(
 			tr::lng_ephemeral_reply_single_message(tr::now));
 		return;
 	}
 
-	auto action = prepareSendAction(options);
+	auto action = prepareSendAction(options, reply);
 	action.clearDraft = false;
-	if (!ephemeralReply) {
+	if (options.skipComposerCleanup) {
+		action.options.sendAs = options.sendAs;
+	}
+	const auto ephemeralCaption = IsEphemeralCommandFile(
+		_history,
+		*bundle,
+		options);
+	if (!ephemeralReply && !ephemeralCaption) {
 		const auto withPaymentApproved = [=](int approved) {
 			auto copy = options;
 			copy.starsApproved = approved;
-			sendingFilesConfirmed(bundle, copy);
+			sendingFilesConfirmed(bundle, copy, reply);
+		};
+		const auto resendDisplaced = [=](int approved) {
+			auto copy = action.options;
+			copy.starsApproved = approved;
+			copy.skipComposerCleanup = true;
+			sendingFilesConfirmed(bundle, copy, reply);
 		};
 		const auto checked = checkSendPayment(
 			bundle->totalCount,
 			action.options,
-			withPaymentApproved);
+			(options.skipComposerCleanup
+				? Fn<void(int)>()
+				: crl::guard(this, withPaymentApproved)),
+			crl::guard(this, resendDisplaced));
 		if (!checked) {
 			return;
 		}
@@ -2278,10 +2332,16 @@ void ChatWidget::sendingFilesConfirmed(
 			: nullptr;
 		api.sendFiles(std::move(group.list), type, album, action);
 	}
+	if (options.skipComposerCleanup) {
+		return;
+	}
 	if (_composeControls->replyingToMessage().messageId
 			== action.replyTo.messageId) {
 		_composeControls->cancelReplyMessage();
 		refreshTopBarActiveChat();
+	}
+	if (cancelSuggestPost()) {
+		api.saveCurrentDraftToCloud();
 	}
 	finishSending(options);
 }
@@ -2395,22 +2455,11 @@ bool ChatWidget::showSendingFilesError(
 		ephemeralReply);
 }
 
-bool ChatWidget::showSendingFilesError(
-		const Ui::PreparedBundle &bundle) const {
-	const auto ephemeralReply = session().ephemeralMessages()
-		.isEphemeralBotReply(replyTo().messageId);
-	return Data::ShowSendError(
-		controller()->uiShow(),
-		_peer,
-		bundle,
-		false,
-		ephemeralReply);
-}
-
 Api::SendAction ChatWidget::prepareSendAction(
-		Api::SendOptions options) const {
+		Api::SendOptions options,
+		std::optional<FullReplyTo> reply) const {
 	auto result = Api::SendAction(_history, options);
-	result.replyTo = replyTo();
+	result.replyTo = reply ? std::move(*reply) : replyTo();
 
 	if (mode() == Mode::History) {
 		if (const auto forum = _history->asForum()) {
@@ -2456,7 +2505,7 @@ Api::SendAction ChatWidget::prepareSendAction(
 	}
 
 	result.options.sendAs = _composeControls->sendAsPeer();
-	result.options.suggest = suggestOptions();
+	result.options.suggest = reply ? options.suggest : suggestOptions();
 	result.clearDraft = !Iv::Editor::IsComposeBoxOpen(
 		&session(),
 		_peer->id,
@@ -2476,21 +2525,39 @@ void ChatWidget::send() {
 }
 
 void ChatWidget::sendVoice(const ComposeControls::VoiceToSend &data) {
-	const auto withPaymentApproved = [=](int approved) {
-		if (data.outdated && data.outdated()) {
+	if (data.outdated && data.outdated()) {
+		_composeControls->applyDraftHeldByRecording();
+		return;
+	}
+	auto action = prepareSendAction(data.options);
+	const auto ephemeralReply = session().ephemeralMessages()
+		.isEphemeralBotReply(action.replyTo.messageId);
+	if (ephemeralReply) {
+		_sendPayment.clearRetry();
+	} else {
+		const auto reply = replyTo();
+		const auto withPaymentApproved = [=](int approved) {
+			if (!CanRetryPaidMedia(&session(), reply, replyTo())) {
+				_composeControls->applyDraftHeldByRecording();
+				return;
+			}
+			auto copy = data;
+			copy.options.starsApproved = approved;
+			sendVoice(copy);
+		};
+		const auto checked = checkSendPayment(
+			1,
+			action.options,
+			withPaymentApproved,
+			PrepareDisplacedVoiceSend(
+				&_sendPayment,
+				controller()->uiShow(),
+				data,
+				action,
+				1));
+		if (!checked) {
 			return;
 		}
-		auto copy = data;
-		copy.options.starsApproved = approved;
-		sendVoice(copy);
-	};
-	auto action = prepareSendAction(data.options);
-	const auto checked = checkSendPayment(
-		1 + int(_composeControls->forwardItems().size()),
-		action.options,
-		withPaymentApproved);
-	if (!checked) {
-		return;
 	}
 
 	session().api().sendVoiceMessage(
@@ -2502,7 +2569,10 @@ void ChatWidget::sendVoice(const ComposeControls::VoiceToSend &data) {
 		std::move(action));
 
 	_composeControls->cancelReplyMessage();
-	_composeControls->clearListenState();
+	_composeControls->clearListenState(data.preview);
+	if (cancelSuggestPost()) {
+		session().api().saveCurrentDraftToCloud();
+	}
 	finishSending(data.options);
 }
 
@@ -2610,12 +2680,19 @@ void ChatWidget::supportShareContact(Support::Contact contact) {
 
 void ChatWidget::sendRichDraft(
 		std::shared_ptr<const Iv::RichPage> page,
-		Api::SendOptions options) {
+		Api::SendOptions options,
+		std::optional<TextWithEntities> summary) {
 	if (!page) {
 		return;
 	}
-	const auto ephemeral = session().ephemeralMessages()
-		.isEphemeralBotReply(replyTo().messageId);
+	const auto reply = replyTo();
+	if (!summary) {
+		summary = Iv::FlattenRichPageSummary(page);
+	}
+	const auto ephemeral = session().ephemeralMessages().wouldSendMedia(
+		_peer,
+		reply,
+		summary->text);
 	if (ephemeral && options.scheduled) {
 		controller()->showToast(tr::lng_ephemeral_cant_schedule(tr::now));
 		return;
@@ -2657,18 +2734,21 @@ void ChatWidget::sendRichDraft(
 	if (!session().premium()
 		&& Iv::RichPageUsesPremiumFormatting(*page)) {
 		if (Iv::RichPageIsFlattenSafe(*page)) {
-			const auto weak = base::make_weak(this);
+			const auto ephemeralReply = session().ephemeralMessages()
+				.isEphemeralBotReply(reply.messageId);
 			Iv::Editor::OfferRichMessagePremiumChoice(
 				controller()->uiShow(),
-				&session(),
+				ephemeralReply ? nullptr : _peer.get(),
 				*page,
-				[=] {
-					if (const auto strong = weak.get()) {
-						strong->sendRichDraftWithoutFormatting(
-							page,
-							options);
+				crl::guard(this, [=] {
+					const auto valid = !ephemeralReply
+						|| (_composeControls->shownRichMessage() == page
+							&& session().ephemeralMessages()
+								.isEphemeralBotReply(reply.messageId));
+					if (valid && replyTo() == reply) {
+						sendRichDraftWithoutFormatting(page, options);
 					}
-				});
+				}));
 		} else {
 			Iv::Editor::ShowRichMessagesPremiumToast(
 				controller()->uiShow());
@@ -2678,21 +2758,27 @@ void ChatWidget::sendRichDraft(
 	auto action = prepareSendAction(options);
 	if (!options.scheduled && !ephemeral) {
 		const auto withPaymentApproved = [=](int approved) {
-			auto copy = options;
-			copy.starsApproved = approved;
-			sendRichDraft(page, copy);
+			if (CanRetryPaidMedia(&session(), reply, replyTo())) {
+				auto copy = options;
+				copy.starsApproved = approved;
+				sendRichDraft(page, copy, summary);
+			}
 		};
 		const auto checked = checkSendPayment(
 			request.messagesCount,
 			action.options,
-			withPaymentApproved);
+			crl::guard(this, withPaymentApproved));
 		if (!checked) {
 			return;
 		}
 	}
+	if (ephemeral) {
+		_sendPayment.clearRetry();
+	}
 
 	session().api().sendRichMessage(
 		page,
+		*summary,
 		*serialized.value,
 		action);
 
@@ -2793,23 +2879,32 @@ void ChatWidget::sendTextWithTags(
 			return;
 		}
 		if (!ephemeral) {
+			const auto reply = replyTo();
 			const auto withPaymentApproved = [=](int approved) {
+				if (replyTo() != reply
+					|| session().ephemeralMessages().wouldSend(message)) {
+					return;
+				}
 				auto copy = options;
 				copy.starsApproved = approved;
 				sendTextWithTags(
-					textWithTags,
+					message.textWithTags,
 					useCurrentWebPageDraft,
 					copy,
-					done);
+					done,
+					fromField);
 			};
 			const auto checked = checkSendPayment(
 				request.messagesCount,
 				message.action.options,
-				withPaymentApproved);
+				crl::guard(&_textSendGuard, withPaymentApproved));
 			if (!checked) {
 				return;
 			}
 		}
+	}
+	if (ephemeral) {
+		_sendPayment.clearRetry();
 	}
 
 	const auto nextLocalMessageId = session().data().nextLocalMessageId();
@@ -2922,34 +3017,40 @@ void ChatWidget::edit(
 	const auto weak = base::make_weak(this);
 	const auto history = _history;
 	const auto editingId = item->fullId();
+	const auto submitted = _composeControls->fieldLastText();
 	const auto topicRootId = resolvedTopicRootId();
 	const auto monoforumPeerId = _monoforumPeerId;
 	const auto clearEditDraft = [=] {
 		const auto draft = history->localEditDraft(
 			topicRootId,
 			monoforumPeerId);
-		if (draft && draft->reply.messageId == editingId) {
+		if (draft
+			&& draft->reply.messageId == editingId
+			&& draft->textWithTags.text == submitted) {
 			history->clearLocalEditDraft(topicRootId, monoforumPeerId);
 			history->session().local().writeDrafts(history);
 		}
 	};
+	const auto finishSave = [=](mtpRequestId requestId) {
+		if (requestId != *saveEditMsgRequestId) {
+			return false;
+		}
+		*saveEditMsgRequestId = 0;
+		return (_composeControls->editMsgId() == editingId)
+			&& (_composeControls->fieldLastText() == submitted);
+	};
 
 	const auto done = [=](mtpRequestId requestId) {
-		crl::guard(weak, [=] {
-			if (requestId == *saveEditMsgRequestId) {
-				*saveEditMsgRequestId = 0;
-				_composeControls->cancelEditMessage();
-			}
-		})();
-		clearEditDraft();
+		if (!weak) {
+			clearEditDraft();
+		} else if (finishSave(requestId)) {
+			_composeControls->cancelEditMessage();
+		}
 	};
 
 	const auto fail = [=](const QString &error, mtpRequestId requestId) {
 		crl::guard(weak, [=] {
-			if (requestId == *saveEditMsgRequestId) {
-				*saveEditMsgRequestId = 0;
-			}
-
+			const auto current = finishSave(requestId);
 			if (error == Api::kAlbumOrderFailed) {
 				controller()->showToast(
 					tr::lng_unconfirmed_auth_review_failed(tr::now));
@@ -2958,7 +3059,9 @@ void ChatWidget::edit(
 					error)) {
 				controller()->showToast(tr::lng_edit_error(tr::now));
 			} else if (error == u"MESSAGE_NOT_MODIFIED"_q) {
-				_composeControls->cancelEditMessage();
+				if (current) {
+					_composeControls->cancelEditMessage();
+				}
 			} else if (error == u"MESSAGE_EMPTY"_q) {
 				_composeControls->selectAllFieldText();
 				doSetInnerFocus();
@@ -2972,6 +3075,9 @@ void ChatWidget::edit(
 
 	if (item->computeSuggestionActions()
 		== SuggestionActions::AcceptAndDecline) {
+		if (!options.suggest) {
+			return;
+		}
 		const auto fullId = item->fullId();
 		const auto withPaymentApproved = [=](int approved) {
 			if (const auto item = session().data().message(fullId)) {
@@ -2986,10 +3092,13 @@ void ChatWidget::edit(
 					albumOrder);
 			}
 		};
+		const auto messagesCount = hasMediaWithCaption
+			? 1
+			: (1 + int(_composeControls->forwardItems().size()));
 		const auto checked = checkSendPayment(
-			1 + int(_composeControls->forwardItems().size()),
+			messagesCount,
 			options,
-			withPaymentApproved);
+			crl::guard(&_editPaymentGuard, withPaymentApproved));
 		if (!checked) {
 			return;
 		}
@@ -3118,14 +3227,20 @@ void ChatWidget::unblockUser() {
 	}
 }
 
-void ChatWidget::sendBotStartCommand() {
+void ChatWidget::sendBotStartCommand(bool commandOnly) {
 	if (!_peer->isUser()
 		|| !_peer->asUser()->isBot()
 		|| !_canSendMessages) {
 		updateControlsVisibility();
 		return;
 	}
-	session().api().sendBotStart(controller()->uiShow(), _peer->asUser());
+	session().api().sendBotStart(
+		controller()->uiShow(),
+		_peer->asUser(),
+		nullptr,
+		QString(),
+		nullptr,
+		commandOnly);
 	updateControlsVisibility();
 	updateControlsGeometry();
 	if (Ui::InFocusChain(this)) {
@@ -3256,14 +3371,12 @@ bool ChatWidget::toggleChooseChatTheme(
 	if (peer != _peer) {
 		return false;
 	} else if (_chooseTheme) {
-		if (isChoosingTheme() && !show.value_or(false)) {
+		if (show.has_value() ? !*show : isChoosingTheme()) {
 			const auto was = base::take(_chooseTheme);
+			update();
 			if (Ui::InFocusChain(this)) {
 				setInnerFocus();
 			}
-			update();
-			updateControlsVisibility();
-			updateControlsGeometry();
 		}
 		return true;
 	} else if (!show.value_or(true)) {
@@ -3334,6 +3447,7 @@ void ChatWidget::updateControlsVisibility() {
 	}
 	const auto active = _bottom->isButtonActive();
 	const auto choosingTheme = isChoosingTheme();
+	const auto searching = _composeSearch && !_sublist;
 	const auto hasSublistReplacement = _bottom->hasOpenChatButton()
 		|| _bottom->hasAboutHiddenAuthor();
 	if (choosingTheme) {
@@ -3348,7 +3462,7 @@ void ChatWidget::updateControlsVisibility() {
 		setKeyboardReplyTo(nullptr);
 		hideKeyboardReplyToExternal();
 	}
-	if (active || choosingTheme) {
+	if (active || choosingTheme || searching) {
 		if (_supportAutocomplete) {
 			_supportAutocomplete->hide();
 		}
@@ -3379,11 +3493,18 @@ bool ChatWidget::sendExistingDocument(
 	if (error) {
 		Data::ShowSendErrorToast(controller(), _peer, error);
 		return false;
-	} else if ((!ephemeralReply && showSlowmodeError())
-		|| ShowSendPremiumError(controller(), document)) {
+	} else if (!_canSendMessages
+		|| (!ephemeralReply && showSlowmodeError())
+		|| ShowSendPremiumError(controller(), document)
+		|| (messageToSend.textWithTags.text.isEmpty()
+			&& closeModesHidingReply())) {
 		return false;
 	}
-	if (!ephemeralReply) {
+	const auto ephemeralCaption = !ephemeralReply
+		&& Api::IsEphemeralCommandMedia(messageToSend);
+	if (ephemeralCaption) {
+		_sendPayment.clearRetry();
+	} else if (!ephemeralReply) {
 		const auto withPaymentApproved = [=](int approved) {
 			auto copy = messageToSend;
 			copy.action.options.starsApproved = approved;
@@ -3420,29 +3541,33 @@ bool ChatWidget::sendExistingPhoto(
 	if (monoforumReplyMissing()) {
 		return false;
 	}
+	const auto reply = replyTo();
 	const auto ephemeralReply = session().ephemeralMessages()
-		.isEphemeralBotReply(replyTo().messageId);
+		.isEphemeralBotReply(reply.messageId);
 	const auto error = !ephemeralReply
 		? Data::RestrictionError(_peer, ChatRestriction::SendPhotos)
 		: Data::SendError();
 	if (error) {
 		Data::ShowSendErrorToast(controller(), _peer, error);
 		return false;
-	} else if (!ephemeralReply && showSlowmodeError()) {
+	} else if ((!ephemeralReply && showSlowmodeError())
+		|| closeModesHidingReply()) {
 		return false;
 	}
 
 	const auto action = prepareSendAction(options);
 	if (!ephemeralReply) {
 		const auto withPaymentApproved = [=](int approved) {
-			auto copy = options;
-			copy.starsApproved = approved;
-			sendExistingPhoto(photo, copy);
+			if (CanRetryPaidMedia(&session(), reply, replyTo())) {
+				auto copy = options;
+				copy.starsApproved = approved;
+				sendExistingPhoto(photo, copy);
+			}
 		};
 		const auto checked = checkSendPayment(
 			1,
 			action.options,
-			withPaymentApproved);
+			crl::guard(this, withPaymentApproved));
 		if (!checked) {
 			return false;
 		}
@@ -3483,6 +3608,7 @@ void ChatWidget::sendInlineResult(
 		Api::SendOptions options,
 		std::optional<MsgId> localMessageId) {
 	if (monoforumReplyMissing()
+		|| closeModesHidingReply()
 		|| ShowEphemeralReplyTextOnlyError(
 			controller()->uiShow(),
 			&session(),
@@ -3491,15 +3617,18 @@ void ChatWidget::sendInlineResult(
 	}
 	auto action = prepareSendAction(options);
 	action.generateLocal = true;
+	const auto reply = replyTo();
 	const auto withPaymentApproved = [=](int approved) {
-		auto copy = options;
-		copy.starsApproved = approved;
-		sendInlineResult(result, bot, copy, localMessageId);
+		if (CanRetryPaidMedia(&session(), reply, replyTo())) {
+			auto copy = options;
+			copy.starsApproved = approved;
+			sendInlineResult(result, bot, copy, localMessageId);
+		}
 	};
 	const auto checked = checkSendPayment(
 		1,
 		action.options,
-		withPaymentApproved);
+		crl::guard(this, withPaymentApproved));
 	if (!checked) {
 		return;
 	}
@@ -4222,6 +4351,7 @@ bool ChatWidget::showInternal(
 				&& !logMemento->highlightId()
 				&& !logMemento->sendBotStart()
 				&& !logMemento->maybeSendBotStart()) {
+				_maybeSendStart = false;
 				const auto wasNews = (_newsHeld != nullptr);
 				setNewsPost(FullMsgId());
 				const auto list = logMemento->list();
@@ -4675,10 +4805,26 @@ void ChatWidget::restoreState(not_null<ChatMemento*> memento) {
 		params.highlight = memento->highlight();
 		params.silentMissingMessage = memento->silentMissingMessage();
 		params.fromNews = memento->fromNews();
-		showAtPosition(Data::MessagePosition{
+		const auto position = Data::MessagePosition{
 			.fullId = ResolveHighlightId(_history, highlight),
 			.date = TimeId(0),
-		}, memento->originId(), params, memento->videoTimestamp());
+		};
+		const auto originId = memento->originId();
+		const auto videoTimestamp = memento->videoTimestamp();
+		const auto jump = [=] {
+			showAtPosition(position, originId, params, videoTimestamp);
+		};
+		const auto window = controller()->widget();
+		if (window->isHidden() && !window->positionInited()) {
+			// A new window gets its final layout only when it is shown.
+			_lastShownAt = position.fullId;
+			window->shownValue(
+			) | rpl::filter(
+				rpl::mappers::_1
+			) | rpl::take(1) | rpl::on_next(jump, lifetime());
+		} else {
+			jump();
+		}
 	}
 	if (memento->activateChooseForReport()) {
 		activateChooseForReport();
@@ -4700,7 +4846,8 @@ void ChatWidget::restoreState(not_null<ChatMemento*> memento) {
 		unreadCountUpdated();
 	}
 	if (memento->sendBotStart()) {
-		sendBotStartCommand();
+		const auto commandOnly = true;
+		sendBotStartCommand(commandOnly);
 	} else if (memento->maybeSendBotStart()) {
 		_maybeSendStart = true;
 		checkMaybeSendBotStart();
@@ -4861,6 +5008,17 @@ bool ChatWidget::contentOverlapped(const QRect &globalRect) {
 	return _composeControls->overlaps(globalRect);
 }
 
+QRect ChatWidget::suggestOptionsBarRect() const {
+	if (!_suggestOptions || _bottom->isButtonActive()) {
+		return QRect();
+	}
+	return QRect(
+		0,
+		_composeControlsTop - st::historyReplyHeight,
+		width(),
+		st::historyReplyHeight);
+}
+
 void ChatWidget::paintEvent(QPaintEvent *e) {
 	if (animatingShow()) {
 		SectionWidget::paintEvent(e);
@@ -4874,21 +5032,23 @@ void ChatWidget::paintEvent(QPaintEvent *e) {
 		QRect(0, aboveHeight, width(), height() - aboveHeight));
 	SectionWidget::PaintBackground(controller(), _theme.get(), this, bg);
 
-	if (_suggestOptions && !_bottom->isButtonActive()) {
+	const auto bar = suggestOptionsBarRect();
+	if (!bar.isEmpty()) {
 		auto p = QPainter(this);
-		const auto backy = _composeControlsTop
-			- st::historyReplyHeight;
-		const auto backh = st::historyReplyHeight;
-		p.fillRect(
-			myrtlrect(0, backy, width(), backh),
-			st::historyReplyBg);
-		_suggestOptions->paintIcon(p, 0, backy, width());
-		_suggestOptions->paintLines(
-			p,
-			st::historyReplySkip,
-			backy,
-			width());
-		_suggestOptions->paintBar(p, 0, backy, width());
+		p.fillRect(myrtlrect(bar), st::historyReplyBg);
+		_suggestOptions->paintBar(p, bar.x(), bar.y(), width());
+	}
+}
+
+void ChatWidget::mousePressEvent(QMouseEvent *e) {
+	if (suggestOptionsBarRect().contains(e->pos())
+		&& !animatingShow()
+		&& !_composeControls->isEditingMessage()
+		&& (e->button() == Qt::LeftButton)
+		&& !childAt(e->pos())) {
+		_suggestOptions->edit();
+	} else {
+		SectionWidget::mousePressEvent(e);
 	}
 }
 
@@ -5097,6 +5257,9 @@ void ChatWidget::listCancelRequest() {
 		&& (!_inner->getSelectedItems().empty()
 			|| !_inner->getSelectedText().rich.text.isEmpty())) {
 		clearSelected();
+		return;
+	} else if (_bottom->botStartShown()) {
+		controller()->showBackFromStack();
 		return;
 	} else if (_composeControls->handleCancelRequest()) {
 		refreshTopBarActiveChat();
@@ -5840,7 +6003,16 @@ void ChatWidget::sendBotCommand(
 		return;
 	}
 	if (!ephemeral) {
+		const auto groupReplyFromComposer = !request.replyTo
+			&& (mode() != Mode::History)
+			&& (_peer->isChat() || _peer->isMegagroup());
 		const auto withPaymentApproved = [=, request = request](int approved) {
+			if ((groupReplyFromComposer
+					&& (replyTo() != message.action.replyTo
+						|| session().ephemeralMessages().wouldSend(message)))
+				|| !Bot::CanRetryPaidCommand(request, toSend)) {
+				return;
+			}
 			auto copy = options;
 			copy.starsApproved = approved;
 			sendBotCommand(request, copy);
@@ -5848,7 +6020,7 @@ void ChatWidget::sendBotCommand(
 		const auto checked = checkSendPayment(
 			1,
 			message.action.options,
-			withPaymentApproved);
+			crl::guard(this, withPaymentApproved));
 		if (!checked) {
 			return;
 		}
@@ -6611,6 +6783,7 @@ void ChatWidget::setupComposeStash() {
 		},
 		.canSendTexts = [=] { return _composeControls->canSendTexts(); },
 		.take = [=] {
+			invalidate_weak_ptrs(&_textSendGuard);
 			auto result = _composeControls->takeComposeStash();
 			if (result) {
 				cancelSuggestPost();
@@ -6618,20 +6791,28 @@ void ChatWidget::setupComposeStash() {
 			return result;
 		},
 		.apply = [=](Data::ComposeStash &&stash) {
+			const auto rich = stash.draft.hasRichMessage();
 			_composeControls->applyComposeStash(std::move(stash));
 			refreshSuggestFromDraft();
+			if (!rich) {
+				session().api().saveCurrentDraftToCloud();
+			}
 		},
 		.suggest = [=] { return suggestOptions(); },
+		.sendReply = [=] { return replyTo().messageId; },
 		.clearComposer = [=] {
+			invalidate_weak_ptrs(&_textSendGuard);
 			_composeControls->cancelReplyMessage();
 			cancelSuggestPost();
 			_composeControls->updateForwarding();
 		},
-		.openFiles = [=](Ui::PreparedList &list) -> SendFilesBox* {
+		.openFiles = [=](
+				Ui::PreparedList &list,
+				const TextWithTags *caption) -> SendFilesBox* {
 			if (showSendingFilesError(list)) {
 				return nullptr;
 			}
-			return confirmSendingFiles(std::move(list), QString())
+			return confirmSendingFiles(std::move(list), QString(), caption)
 				? _sendFilesBox.data()
 				: nullptr;
 		},
@@ -6669,12 +6850,7 @@ void ChatWidget::searchInTopic() {
 		controller()->searchInChat(_topic);
 	} else {
 		const auto update = [=] {
-			if (_composeSearch) {
-				_composeControls->hide();
-			} else {
-				_composeControls->show();
-			}
-			updateBotKeyboard();
+			updateControlsVisibility();
 			updateControlsGeometry();
 		};
 		const auto from = (PeerData*)(nullptr);
@@ -6706,6 +6882,26 @@ void ChatWidget::searchInTopic() {
 	}
 }
 
+void ChatWidget::closeModesHidingComposer() {
+	if (_composeSearch) {
+		_composeSearch->hideAnimated();
+	}
+	toggleChooseChatTheme(_peer, false);
+	clearChooseReportMessages();
+}
+
+bool ChatWidget::closeModesHidingReply() {
+	const auto hidden = _composeSearch
+		|| isChoosingTheme()
+		|| (_chooseForReport && _chooseForReport->active);
+	if (!hidden || !_composeControls->replyingToMessage().replying()) {
+		return false;
+	}
+	_sendPayment.clearRetry();
+	closeModesHidingComposer();
+	return true;
+}
+
 bool ChatWidget::searchInChatEmbedded(
 		QString query,
 		Dialogs::Key chat,
@@ -6721,12 +6917,7 @@ bool ChatWidget::searchInChatEmbedded(
 		}
 		const auto search = crl::guard(this, [=] {
 			const auto update = [=] {
-				if (_composeSearch) {
-					_composeControls->hide();
-				} else {
-					_composeControls->show();
-				}
-				updateBotKeyboard();
+				updateControlsVisibility();
 				updateControlsGeometry();
 			};
 			_composeSearch = std::make_unique<ComposeSearch>(
