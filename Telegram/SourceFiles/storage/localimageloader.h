@@ -340,6 +340,7 @@ private:
 	QByteArray _content;
 	std::unique_ptr<FileLoadTask> _videoCover;
 	std::unique_ptr<Ui::PreparedFileInformation> _information;
+	std::vector<MTPInputDocument> _attachedStickers;
 	crl::time _duration = 0;
 	VoiceWaveform _waveform;
 	SendMediaType _type;
@@ -347,6 +348,7 @@ private:
 	TextWithTags _caption;
 	bool _spoiler = false;
 	bool _forceFile = false;
+	bool _invalidVoiceFile = false;
 	bool _sendLargePhotos = false;
 	std::shared_ptr<Media::Encode::Job> _animationJob;
 	bool _animationAsGif = true;

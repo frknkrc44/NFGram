@@ -361,23 +361,29 @@ rebuilding, kill any straggler **of THIS checkout's binary only** — the one wh
 path is `EXE` (`out/Debug/Telegram.exe` in this checkout). Match on the full path; do NOT blanket-kill
 every `Telegram.exe` on the machine. The user may be running a system-installed client or another
 checkout's build against unrelated accounts — those use different auth keys, never conflict with this
-account, and MUST be left alive. On Windows, scope the kill by path:
+account, and MUST be left alive. Run the workspace helper from the source root. Replace `EXE`
+with the full executable path, quoted if it contains spaces.
 
-    $exe = (Resolve-Path "$EXE").Path
-    Get-CimInstance Win32_Process -Filter "Name = 'Telegram.exe'" |
-      Where-Object { $_.ExecutablePath -eq $exe } |
-      ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
+    python .agents/skills/process-inbox/scripts/workspace.py test-cleanup --exe EXE
+
+On Windows the helper verifies the matched process identity before stopping it. This command
+leaves the executable on disk.
 
 `taskkill /IM Telegram.exe /F` is forbidden here and anywhere else in this loop — it is image-name-wide
 and takes down the user's unrelated clients. Every "kill stragglers" / "taskkill" step below means
 this path-scoped kill. The workspace helper's `test-run` and `test-cleanup` commands implement it
-on every platform; prefer them over hand-written kill shell.
+on every platform. Before that kill and SETUP, `test-run` also waits out, or refuses to launch
+beside, any client on a copy of the same account keys, whatever its executable or portable root,
+and never stops it (**Account keys** under Run).
 
 **Avoid account-fatal calls; cloud data is otherwise fair game.** The overlay must never trigger
 logout / session-termination / account-deletion, and must not wipe the account wholesale. Tests that
 genuinely need those use a separate burner account, not this one. (If a permanent destructive-call
 fuse is later added to the debug build, this is enforced in code; until then it is the
-evidence author's responsibility.) Everything short of that is allowed: this is a test-server account,
+evidence author's responsibility.) An overlay that must end the Test session in process does it only
+through `Test::EndSessionKeepingKeys()` and follows "Ending a Test session in process" in
+`Telegram/SourceFiles/test/docs/account-fixtures.md`, next-launch proof and stop rule included.
+Everything short of that is allowed: this is a test-server account,
 so freely CREATE content in any chats (messages, drafts, tables, media) and freely DELETE or clear
 content that test runs created — including leftovers from previous runs and sessions (e.g. clear
 the self-chat rich compose cloud draft before a run instead of designing around accumulated junk;
@@ -633,7 +639,8 @@ command, environment, exit-code, log, artifact and control evidence.
 - On macOS, a locked graphical session disables external UI driving only. Launch `EXE` normally,
   run the in-binary overlay flow, collect its logs and widget/window grabs, assess them, and clean up.
   Do not try to unlock the session and do not return BLOCKED because the lock screen is present.
-- Build with `BUILD`. A single changed TU compiles fast; only the overlay-touched files + link
+- Build with `BUILD`, which runs the build-reservation wait first (`AGENTS.md`
+  "### Build Commands"). A single changed TU compiles fast; only the overlay-touched files + link
   rebuild between rounds. On Windows, run the shared exact-path proactive cleanup before every
   build. If the build exits nonzero or its complete output holds any
   `(error|fatal error) (C|LNK|MSB)[0-9]+` line, even under exit 0, recover it through
@@ -734,7 +741,16 @@ command, environment, exit-code, log, artifact and control evidence.
     directly with the variable removed from the launched environment, also when the calling shell
     exported it, so Qt and AppKit activate the client at launch as before and the report keeps the
     client's `exit_code` - for a campaign whose subject is genuine OS activation (the real-focus
-    campaigns) and for control launches. Any other `EXE` - an executable outside a bundle, or one
+    campaigns) and for control launches. Under `--activate` macOS also checks privacy (TCC)
+    permissions, such as the microphone, against the app that started `test-run` (the terminal app,
+    or the app that runs the agent), not against the Telegram bundle: macOS treats that app as the
+    client's responsible process, so the client reads, requests and uses that app's permission. A
+    background launch makes Telegram its own responsible process, so the client gets Telegram's own
+    permission. A run whose result depends on Telegram's own privacy permission, such as the
+    microphone, must use the default launch, whose report reads `launch_method: "background"`
+    (`Telegram/SourceFiles/test/docs/launch.md`;
+    `2026/12/02/keep-a-muted-voice-chat-join-from-freezing-while-the-microphone-permission-is-undecided`,
+    Run 1). Any other `EXE` - an executable outside a bundle, or one
     that is not its bundle's main executable - is launched directly with the variable set, so
     AppKit's launch activation can still activate it. After a background launch the frontmost
     application keeps its key window, the client reads `QGuiApplication::applicationState()`
@@ -843,6 +859,53 @@ command, environment, exit-code, log, artifact and control evidence.
     activating the app by `Test::KeepWindowExposed`
     (`Telegram/SourceFiles/test/test_window_exposure.h`) either way; the gate itself cannot prevent
     that occlusion.
+  - **Account keys.** One auth key used by two clients gets 406 `AUTH_KEY_DUPLICATED`, which logs
+    that account out in every copy, so `test-run` takes its turn on the account keys right after
+    the idle gate, before SETUP, the straggler kill and the crash snapshots. Its keys are those of
+    the marked live folder, or else of the golden: the account authorization files in `tdata`
+    (`Account::writeMtpData()`'s names for `data` ... `data#6`, with any of the `s`, `0` and `1`
+    suffixes). A folder without one skips the check and launches as before. Two folders share
+    keys when they have such a file in common and the same installation tag (`tdata/usertag`; for
+    a marked `TelegramForcePortable` also its golden's), or when either tag is missing, short or
+    zero: copies of one golden collide, while a separately signed-in golden, or copies pruned to
+    different accounts, run together. Under a host-wide lock, the keys are held by a `test-run`
+    that has the turn on the same keys or with the same executable (its client is what the
+    straggler kill would stop), by a waiting one that has the next turn on them, and otherwise by
+    any process whose folder shares the keys or is this run's live folder. A process's folder is
+    its effective `-workdir`, the last one before a standalone `--` as
+    `Launcher::processArguments()` reads them (on Windows split as `CommandLineToArgvW` splits
+    them, inside a `.cmd` file's `cmd.exe /c "..."` too; on Linux from `/proc/<pid>/cmdline`; from
+    macOS `ps` text only a recognizable `-workdir`, and from `test-run`'s macOS background launch
+    through `open -g -n -W -a` all the text after a `-workdir` that directly follows its
+    `--stdout <run>/app_stdout.txt --stderr <run>/app_stderr.txt --args -testagent -noupdate`),
+    else the portable folder beside its executable (beside the bundle it opens for that macOS
+    launch). A `cmd.exe /c` row stands for the `.cmd` file it runs: its default folder is beside
+    that file, and the report names that file as `exe`. That macOS launch whose text does not
+    hold that framing exactly once holds the keys, reported by its bundle with a `null` folder. A
+    relative, network or device folder, one on a Windows drive that is not local and one spelled
+    with `..` are never read; on Windows each part from the drive root down, and each file the
+    comparison needs, is checked without following it, and the check stops at a missing part or a
+    link (any reparse point). A process whose folder cannot be read that way holds the keys only
+    when it is a Telegram client (its executable is named `Telegram` or like this run's, its
+    arguments hold `-testagent`, or it is that macOS launch) whose `-workdir` names the folder, or
+    whose portable folder the check reached, a link there included; any other one is skipped. A
+    process of this run's own executable, or such a launch of its bundle, is left to the straggler
+    kill. Free, it takes the turn and keeps it until its own cleanup ends, the abort kill included.
+    Held, it takes the next turn if nobody has it, so a
+    waiting campaign goes before a loop's next run on the same keys, prints
+    `test-run: waiting for pid <pid> (<exe> on <folder>): <reason>` on stderr once per holder, and
+    checks again every 10 s. After 30 minutes, or at once when the process table cannot be read,
+    it ends without SETUP, kill or launch, exits 0, and prints a report with `outcome` and
+    `verdict_hint` `not-launched`, `test_complete` `false`, `exe`, `portable_root`, `run_dir` and
+    `account_keys_wait`. Every report has `account_keys_wait`: `null` when nothing held the keys,
+    else `seconds`, `refused` (`null`, or why it did not launch) and `waited_for`, with each
+    holder's `pid` (a `test-run`'s own for its turn), `exe`, `folder` and `reason`. The wait
+    counts toward none of `--deadline`, `--quiet` or `duration_seconds`. The state is
+    `%LOCALAPPDATA%\tdesktop-test-run-keys` on Windows and `~/.tdesktop-test-run-keys/<host name>`
+    elsewhere, shared by every checkout of the OS user; a lock ends with its process, and the next
+    check deletes the file it leaves. It never stops or signals a process and never prints or
+    keeps a tag. It cannot see a client on another host, a command line another OS user's process
+    hides, a folder no running process names, or a manual launch between its check and its own.
   - **Host load gate.** `--host-load` waits before the launch, within a bound and without
     stopping or otherwise touching any process, until no build-tool process runs (from any checkout
     or user) and the other processes' CPU has stayed below a threshold, then samples their CPU from
@@ -936,9 +999,52 @@ command, environment, exit-code, log, artifact and control evidence.
     main executable is a script runs as its interpreter (`/bin/sh`), whose path never matches, so
     neither it nor its children are discovered and their CPU counts as other load. Every launch
     whose wall-clock timing is compared against another launch uses `--host-load`, and the assessor
-    reads its `wait`, its `trace` and the series' `top` contributors, and on macOS
-    `unattributed_percent`, before counting it; whether a loaded launch counts stays the assessor's
-    judgement.
+    reads its `wait`, its `trace`, its `build_reservation` (Build reservation, below) and the
+    series' `top` contributors, and on macOS `unattributed_percent`, before counting it; whether a
+    loaded launch counts stays the assessor's judgement.
+  - **Build reservation.** A timing campaign keeps other checkouts' new builds out of a leg with
+    one build reservation per leg. Build what the leg needs first (the holder's own builds wait
+    too), then take it with `workspace.py build-reserve --seconds <seconds>` immediately before
+    the leg's first quiet gate (the campaign's own hold, if any, then `test-run --host-load`),
+    sized for every gate plus the run, for example `--host-load-max` plus `--deadline`, and
+    release it with `workspace.py build-release` as soon as `test-run` returns, whatever its
+    outcome. `--seconds` must be a positive finite number (anything else is refused with no state
+    touched), and at most 1200 s is granted: a longer request is capped, not refused. The take
+    prints `capped`, `requested_seconds`, `max_seconds`, `path` and the granted `reservation`
+    (`holder`, the taking checkout's absolute path; `taken_epoch`, Unix seconds, for reading only;
+    `seconds`), the same three fields the release and launch reports show. Its expiry counts
+    elapsed time since the take on the host's current boot (the stored record keeps that boot's
+    identity and the elapsed-clock reading beside those fields), so a wall-clock step neither
+    revives nor ends it, and a reboot ends it. A take is refused, naming the holder and the time
+    left, while any unexpired build reservation is held, this checkout's own included, so release
+    one leg's before taking the next; an expired one is replaced. The holder's checkout directory
+    releases it through any path alias (another letter case on a case-insensitive volume, say);
+    a release from another checkout, or one whose holder directory cannot be checked, is refused
+    and the build reservation kept. A release reports `released: false` (`reservation` `null`)
+    when none is held, so a cleanup path can always run it; one nobody releases, its holder gone
+    included, ends at its expiry. A take or release that cannot read the boot identity or elapsed
+    clock it needs fails with nothing written or removed. It is advisory: nothing is stopped,
+    paused or reprioritised, a build already running when it is taken runs on, and the host-load
+    wait still waits for that build. It works because every documented build step runs
+    `workspace.py build-wait` first (`AGENTS.md` "### Build Commands"), which waits at most until
+    the build reservation it saw is released or expires, and never for a later one. With
+    `--host-load`, `test-run` reads it once, after the gates and right before the launch, and adds
+    `build_reservation`: `held`, `reservation` (as in the take report, or `null`),
+    `remaining_seconds` it still covered at the launch, and `error` (`<Type>: <message>` for an
+    unreadable or malformed state, or a boot identity or elapsed clock that cannot be read, which
+    reads as not held). With none held it records `held: false`; without `--host-load` the key is
+    absent, not `null`. The assessor compares `remaining_seconds` with the run's
+    `duration_seconds`, since a run that outlasts it was uncovered for the rest, and reads the
+    host-load trace for builds and other load that ran anyway. The state is
+    `.local/build-reservation.json` in the `ai-tdesktop` main worktree the queue uses (the
+    checkout's sibling, or `AI_TDESKTOP_ROOT`), so every checkout of the host that shares that main
+    worktree sees it, whatever its folder or branch; a checkout outside that layout must export the
+    same `AI_TDESKTOP_ROOT` to its campaign and build commands. A Windows machine's build
+    reservation is the native Windows one: WSL builds on that machine wait on it through the
+    `TDESKTOP_WINDOWS_BUILD_WAIT` shim set up in `.agents/shared/wsl-checkout.md`, and a WSL
+    checkout without that setup is not held (the host-load wait and trace see its build as other
+    load, never as a build tool). It does not reach another machine, builds started outside the
+    workflow, or a checkout whose branch predates these commands.
   - **Relaunched client (Windows).** `--keep-relaunched <seconds>` keeps a client the product
     started again by itself (a `Core::Restart()` relaunch, or the client `Updater.exe` starts after
     an install) alive for that many seconds after the exit `test-run` saw, instead of ending it in
@@ -947,8 +1053,9 @@ command, environment, exit-code, log, artifact and control evidence.
     negative, `inf`, `nan`), or the flag on any other host, is refused before SETUP with nothing
     created, as a malformed `--env` value is. What it reads: the processes whose path is `EXE` (the
     same `Win32_Process` `ExecutablePath` query as the straggler kills), each with its creation
-    time from one `NtQuerySystemInformation` process snapshot, the host load gate's reader (a pid
-    the query lists but the snapshot no longer does is left out of that reading). The first
+    time from the `NtQuerySystemInformation` process snapshots, the host load gate's reader, taken
+    right before and after the query (a pid without the same creation time in both is left out of
+    that reading, after the query runs once more). The first
     reading comes at the exit, where the post-exit kill runs without the flag; each next one
     follows a pause of at most half a second, and a reading takes about half a second, so they come
     about once a second. A process that started after the launch (its creation time is later
@@ -1066,15 +1173,15 @@ implementation or overlay verdict:
 - the same signature occurs on two launches.
 
 Before changing recovery strategies, preserve the current overlay and account and stop only the
-exact-path app. Then run the clean rebuild in `AGENTS.md` ("### Forcing a full recompile on macOS"
-under "## Troubleshooting") once, exactly as written there, its precondition and checks included.
+exact-path app. Then run the clean rebuild in `.agents/shared/macos-full-recompile.md`
+("## Procedure") once, exactly as written there, its precondition and checks included.
 It deletes only the intermediate tree `out/build`, never runs an Xcode clean, and
 rebuilds with `BUILD`. Its check before the rebuild must show that `out/build`, which holds every
 intermediate object file, is gone; its check after the rebuild must show that the rebuild
 compiled every object file and that every entry `out/Debug` held before is still present. The
 step has no accepted failure: any other result stops the recovery. Do not substitute an Xcode
-clean (`--target clean`, `--clean-first` or a Clean in the Xcode app): `AGENTS.md`
-("### Build Commands" under "## Build Configuration") explains how `--target clean` and
+clean (`--target clean`, `--clean-first` or a Clean in the Xcode app):
+`.agents/shared/macos-full-recompile.md` ("## Why never an Xcode clean") explains how `--target clean` and
 `--target Telegram --clean-first` can delete `out/Debug` with every portable folder, and why an
 exit 65 from `--target clean` does not prove that `out/Debug` survived. Never mark `out/Debug`
 deletable (`xattr -w com.apple.xcode.CreatedByBuildSystem true`, the hint in Xcode's refusal to

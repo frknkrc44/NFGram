@@ -10,6 +10,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "profile/profile_block_widget.h"
 #include "ui/userpic_view.h"
 
+class QPainter;
+
 namespace Ui {
 class RippleAnimation;
 class PopupMenu;
@@ -95,10 +97,10 @@ protected:
 		int visibleTop,
 		int visibleBottom) override;
 
-	void paintItemRect(Painter &p, int x, int y, int w, int h) const;
+	void paintItemRect(QPainter &p, int x, int y, int w, int h) const;
 	void refreshVisibility();
 
-	void paintContents(Painter &p) override;
+	void paintContents(QPainter &p) override;
 
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
@@ -121,7 +123,7 @@ private:
 	void preloadPhotos();
 	int rowWidth() const;
 
-	void paintItem(Painter &p, int x, int y, Item *item, bool selected, bool selectedRemove);
+	void paintItem(QPainter &p, int x, int y, Item *item, bool selected, bool selectedRemove);
 
 	const style::PeerListItem &_st;
 

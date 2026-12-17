@@ -174,7 +174,8 @@ void PaintMediaBadge(
 	auto from = 0;
 	auto groupType = AlbumType::None;
 	for (auto i = 0; i != int(files.size()); ++i) {
-		const auto fileGroupType = (SendsAnimationAsGif(files[i])
+		const auto fileGroupType = (files[i].sendAsVoice
+			|| SendsAnimationAsGif(files[i])
 			|| files[i].sendsVideoAsGif())
 			? AlbumType::None
 			: GroupTypeForFile(
@@ -217,7 +218,20 @@ PreparedFile &PreparedFile::operator=(PreparedFile &&other) = default;
 PreparedFile::~PreparedFile() = default;
 
 bool PreparedFile::canBeInAlbumType(AlbumType album) const {
-	return CanBeInAlbumType(type, album);
+	return !sendAsVoice && CanBeInAlbumType(type, album);
+}
+
+bool PreparedFile::canSendAsVoice() const {
+	if (path.isEmpty()
+		|| !content.isEmpty()
+		|| !information
+		|| archive
+		|| type != Type::Music) {
+		return false;
+	}
+	const auto song = std::get_if<PreparedFileInformation::Song>(
+		&information->media);
+	return song && song->isOggOpus;
 }
 
 bool PreparedFile::isSticker() const {
@@ -323,6 +337,10 @@ bool PreparedFile::hasAudioEditScene() const {
 		&& image->modifications.paint->hasSoundResult();
 }
 
+bool PreparedFile::hasSilentAnimatedEdit() const {
+	return hasAnimatedEditScene() && !hasAudioEditScene();
+}
+
 AlbumType PreparedFile::albumType(bool sendImagesAsPhotos) const {
 	switch (type) {
 	case Type::Photo:
@@ -389,7 +407,8 @@ bool PreparedList::canBeSentInSlowmodeWith(const PreparedList &other) const {
 	const auto has = [&](Type type) {
 		return ranges::contains(all, type, &PreparedFile::type);
 	};
-	const auto hasNonGrouping = has(Type::None);
+	const auto hasNonGrouping = has(Type::None)
+		|| ranges::any_of(all, &PreparedFile::sendAsVoice);
 	const auto hasPhotos = has(Type::Photo);
 	const auto hasFiles = has(Type::File);
 	const auto hasVideos = has(Type::Video);
@@ -439,7 +458,11 @@ bool PreparedList::canMoveCaption(bool sendingAlbum, bool compress) const {
 }
 
 bool PreparedList::canChangePrice(bool sendingAlbum, bool compress) const {
-	return canMoveCaption(sendingAlbum, compress);
+	const auto leavesAlbum = [](const PreparedFile &file) {
+		return file.sendsVideoAsGif() || file.hasSilentAnimatedEdit();
+	};
+	return canMoveCaption(sendingAlbum, compress)
+		&& (files.size() == 1 || ranges::none_of(files, leavesAlbum));
 }
 
 bool PreparedList::hasGroupOption(bool slowmode) const {
@@ -449,6 +472,10 @@ bool PreparedList::hasGroupOption(bool slowmode) const {
 	using Type = PreparedFile::Type;
 	auto lastType = Type::None;
 	for (const auto &file : files) {
+		if (file.sendAsVoice) {
+			lastType = Type::None;
+			continue;
+		}
 		if ((file.type == lastType)
 			|| (file.type == Type::Video && lastType == Type::Photo)
 			|| (file.type == Type::Photo && lastType == Type::Video)

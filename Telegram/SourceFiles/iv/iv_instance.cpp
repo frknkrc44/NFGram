@@ -7,9 +7,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 */
 #include "iv/iv_instance.h"
 
+#include "api/api_news_feed.h"
 #include "apiwrap.h"
 #include "base/platform/base_platform_info.h"
-#include "base/unixtime.h"
 #include "boxes/share_box.h"
 #include "core/application.h"
 #include "core/click_handler_types.h"
@@ -219,7 +219,10 @@ void JoinRichMessageChannel(
 	if (const auto channelId = ChannelId(parsed.channelId)) {
 		const auto channel = session->data().channel(channelId);
 		if (channel->isLoaded()) {
-			session->api().joinChannel(channel);
+			using Mode = ApiWrap::JoinChannelMode;
+			session->api().joinChannel(
+				channel,
+				channel->isBroadcast() ? Mode::News : Mode::Chats);
 		} else if (const auto username = ResolveNativeIvChannelUsername(
 				channel->username(),
 				parsed.username); !username.isEmpty()) {
@@ -333,6 +336,7 @@ public:
 
 	void showJoinedTooltip();
 	void minimize();
+	void clearBeforeDestroy();
 
 	[[nodiscard]] rpl::producer<Controller::Event> events() const {
 		return _events.events();
@@ -632,6 +636,13 @@ void Shown::minimize() {
 	}
 }
 
+void Shown::clearBeforeDestroy() {
+	if (_markdownController) {
+		_markdownController->clearBeforeDestroy();
+	}
+	_markdownMediaRuntime = nullptr;
+}
+
 TonSite::TonSite(not_null<Delegate*> delegate, QString uri)
 : _delegate(delegate)
 , _uri(uri) {
@@ -677,8 +688,14 @@ Instance::~Instance() = default;
 void Instance::show(
 		not_null<Window::SessionController*> controller,
 		not_null<Data*> data,
-		QString hash) {
-	showOpenedPage(&controller->session(), data, std::move(hash), true);
+		QString hash,
+		ShownCallback shown) {
+	showOpenedPage(
+		&controller->session(),
+		data,
+		std::move(hash),
+		true,
+		std::move(shown));
 }
 
 void Instance::show(
@@ -699,7 +716,8 @@ void Instance::showOpenedPage(
 		not_null<Main::Session*> session,
 		not_null<Data*> data,
 		QString hash,
-		bool requestFullOnOpen) {
+		bool requestFullOnOpen,
+		ShownCallback shown) {
 	if (Platform::IsMac()) {
 		// Otherwise IV is not visible under the media viewer.
 		Core::App().hideMediaView();
@@ -716,9 +734,10 @@ void Instance::showOpenedPage(
 		}
 	});
 	if (_shown && _shownSession == session) {
-		_shown->moveTo(data, hash);
+		moveShown(session, data, hash, std::move(shown));
 		return;
 	}
+	_shownSource = shown.source;
 	_shown = std::make_unique<Shown>(
 		_delegate,
 		session,
@@ -885,7 +904,10 @@ void Instance::showOpenedPage(
 			if (channel->amIn()) {
 				const auto i = _joining.find(session);
 				const auto value = not_null{ channel };
-				if (i != end(_joining) && i->second.remove(value)) {
+				if (i != end(_joining)
+					&& i->second.remove(value)
+					&& _shown
+					&& !Api::UsesNewsSubscription(channel)) {
 					_shown->showJoinedTooltip();
 				}
 			}
@@ -893,6 +915,24 @@ void Instance::showOpenedPage(
 	}, _shown->lifetime());
 
 	trackSession(session);
+	if (shown.callback) {
+		shown.callback(_shown->lifetime());
+	}
+}
+
+void Instance::moveShown(
+		not_null<Main::Session*> session,
+		not_null<Data*> data,
+		QString hash,
+		ShownCallback shown) {
+	// A click from the same post on the page already shown is not a new open.
+	const auto source = std::exchange(_shownSource, shown.source);
+	const auto same = (source == shown.source)
+		&& _shown->showing(session, data);
+	_shown->moveTo(data, hash);
+	if (shown.callback && !same) {
+		shown.callback(_shown->lifetime());
+	}
 }
 
 void Instance::primeFullRequest(
@@ -1067,19 +1107,22 @@ void Instance::cancelIvRequest() {
 void Instance::openWithIvPreferred(
 		not_null<Window::SessionController*> controller,
 		QString uri,
-		QVariant context) {
+		QVariant context,
+		ShownCallback shown) {
 	auto my = context.value<ClickHandlerContext>();
 	my.sessionWindow = controller;
 	openWithIvPreferred(
 		&controller->session(),
 		uri,
-		QVariant::fromValue(my));
+		QVariant::fromValue(my),
+		std::move(shown));
 }
 
 void Instance::openWithIvPreferred(
 		not_null<Main::Session*> session,
 		QString uri,
-		QVariant context) {
+		QVariant context,
+		ShownCallback shown) {
 	const auto openExternal = [=] {
 		auto my = context.value<ClickHandlerContext>();
 		my.ignoreIv = true;
@@ -1103,9 +1146,14 @@ void Instance::openWithIvPreferred(
 		if (page && page->iv) {
 			auto my = context.value<ClickHandlerContext>();
 			if (const auto window = my.sessionWindow.get()) {
-				show(window, page->iv.get(), hash);
+				show(window, page->iv.get(), hash, std::move(shown));
 			} else {
-				show(session, page->iv.get(), hash);
+				showOpenedPage(
+					session,
+					page->iv.get(),
+					hash,
+					true,
+					std::move(shown));
 			}
 		} else {
 			openExternal();
@@ -1121,7 +1169,12 @@ void Instance::openWithIvPreferred(
 		cancelIvRequest();
 		_ivCache[session][url] = page;
 		if (page && page->iv) {
-			this->showOpenedPage(session, page->iv.get(), hash, false);
+			this->showOpenedPage(
+				session,
+				page->iv.get(),
+				hash,
+				false,
+				shown);
 		} else {
 			openExternal();
 		}
@@ -1315,7 +1368,9 @@ void Instance::exportRichMessageHtml(
 		const QString &basePath) {
 	const auto session = &controller->session();
 	const auto item = session->data().message(itemId);
-	if (basePath.isEmpty() || !item) {
+	if (basePath.isEmpty()
+		|| !item
+		|| !item->computeUnavailableReason().isEmpty()) {
 		return;
 	}
 	eraseSettledHtmlExports();
@@ -1333,7 +1388,9 @@ void Instance::exportRichMessageHtml(
 			const auto full = item->fullRichPage();
 			page = full ? full : item->richPage();
 		}
-		if (!item || !page) {
+		if (!item
+			|| !page
+			|| !item->computeUnavailableReason().isEmpty()) {
 			if (const auto strong = weak.get()) {
 				strong->showToast(tr::lng_export_html_failed(tr::now));
 			}
@@ -1798,9 +1855,14 @@ void Instance::processJoinChannel(const QString &context) {
 	const auto parsed = ParseNativeIvChannelContext(context);
 	if (const auto channelId = ChannelId(parsed.channelId)) {
 		const auto channel = _shownSession->data().channel(channelId);
-		_joining[_shownSession].emplace(channel);
+		if (!Api::UsesNewsSubscription(channel)) {
+			_joining[_shownSession].emplace(channel);
+		}
 		if (channel->isLoaded()) {
-			_shownSession->api().joinChannel(channel);
+			using Mode = ApiWrap::JoinChannelMode;
+			_shownSession->api().joinChannel(
+				channel,
+				channel->isBroadcast() ? Mode::News : Mode::Chats);
 		} else if (const auto username = ResolveNativeIvChannelUsername(
 				channel->username(),
 				parsed.username); !username.isEmpty()) {
@@ -1897,6 +1959,21 @@ void Instance::destroyLater(std::shared_ptr<void> object) {
 			base::take(strong->_closing);
 		}
 	});
+}
+
+void Instance::destroyLater(std::unique_ptr<Shown> shown) {
+	if (shown && Webview::InsideBlockingPopup()) {
+		shown->clearBeforeDestroy();
+	}
+	destroyLater(std::shared_ptr<void>(std::move(shown)));
+}
+
+void Instance::destroyLater(
+		std::unique_ptr<Markdown::Controller> controller) {
+	if (controller && Webview::InsideBlockingPopup()) {
+		controller->clearBeforeDestroy();
+	}
+	destroyLater(std::shared_ptr<void>(std::move(controller)));
 }
 
 bool PreferForUri(const QString &uri) {

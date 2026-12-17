@@ -196,12 +196,14 @@ def assemble(builds, destination, toolchain, target, configuration):
             'Contents/Resources/Icon.icns', 'Contents/Resources/Assets.car',
             'Contents/Resources/Telegram.rcc',
             'Contents/Resources/lib_ui.rcc', 'Contents/Resources/lib_spellcheck.rcc',
-            'Contents/Resources/external_microtex_bundled.rcc']
+            'Contents/Resources/external_tmath.rcc']
         if target == 'macstore':
             resources.extend(('Contents/Frameworks/Breakpad.framework/Versions/A/Breakpad',
                 'Contents/Frameworks/Breakpad.framework/Versions/A/Resources/breakpadUtilities.dylib',
                 'Contents/XPCServices/TelegramWidgetHelper.xpc/Contents/MacOS/TelegramWidgetHelper',
-                'Contents/XPCServices/TelegramWidgetHelper.xpc/Contents/Info.plist'))
+                'Contents/XPCServices/TelegramWidgetHelper.xpc/Contents/Info.plist',
+                'Contents/XPCServices/TelegramCodeHighlighter.xpc/Contents/MacOS/TelegramWidgetHelper',
+                'Contents/XPCServices/TelegramCodeHighlighter.xpc/Contents/Info.plist'))
         else:
             resources.extend(('Contents/Frameworks/Updater', 'Contents/Helpers/crashpad_handler',
                 'Contents/Helpers/TelegramWidgetHelper'))

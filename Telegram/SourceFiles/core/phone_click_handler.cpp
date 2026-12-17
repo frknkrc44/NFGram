@@ -17,7 +17,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "mainwidget.h"
 #include "mtproto/sender.h"
 #include "ui/effects/ripple_animation.h"
-#include "ui/painter.h"
 #include "ui/rect.h"
 #include "ui/widgets/menu/menu_item_base.h"
 #include "ui/widgets/popup_menu.h"
@@ -26,6 +25,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "styles/style_calls.h"
 #include "styles/style_chat.h" // popupMenuExpandedSeparator.
 #include "styles/style_menu_icons.h"
+
+#include <QtGui/QPainter>
 
 namespace {
 
@@ -44,9 +45,6 @@ public:
 		const QString &phone,
 		not_null<Window::SessionController*> controller);
 
-	bool isEnabled() const override;
-	not_null<QAction*> action() const override;
-
 	void handleKeyPress(not_null<QKeyEvent*> e) override;
 
 	[[nodiscard]] QString firstName() const;
@@ -60,9 +58,8 @@ protected:
 
 private:
 	void prepare();
-	void paint(Painter &p);
+	void paint(QPainter &p);
 
-	const not_null<QAction*> _dummyAction;
 	const style::Menu &_st;
 	rpl::variable<PeerData*> _peer;
 	rpl::variable<bool> _loaded;
@@ -84,7 +81,6 @@ ResolvePhoneAction::ResolvePhoneAction(
 	const QString &phone,
 	not_null<Window::SessionController*> controller)
 : ItemBase(parent, st.menu)
-, _dummyAction(Ui::CreateChild<QAction>(parent))
 , _st(st.menu)
 , _api(&controller->session().mtp())
 , _height(rect::m::sum::v(st::groupCallJoinAsPadding)
@@ -126,7 +122,7 @@ ResolvePhoneAction::ResolvePhoneAction(
 
 	paintRequest(
 	) | rpl::on_next([=] {
-		Painter p(this);
+		auto p = QPainter(this);
 		paint(p);
 	}, lifetime());
 
@@ -146,7 +142,7 @@ QString ResolvePhoneAction::lastName() const {
 	return user ? user->lastName : QString();
 }
 
-void ResolvePhoneAction::paint(Painter &p) {
+void ResolvePhoneAction::paint(QPainter &p) {
 	const auto selected = isSelected() && _peer.current();
 	const auto height = contentHeight();
 	if (selected && _st.itemBgOver->c.alpha() < 255) {
@@ -252,14 +248,6 @@ void ResolvePhoneAction::prepare() {
 			- padding.right();
 		update();
 	}, lifetime());
-}
-
-bool ResolvePhoneAction::isEnabled() const {
-	return true;
-}
-
-not_null<QAction*> ResolvePhoneAction::action() const {
-	return _dummyAction;
 }
 
 QPoint ResolvePhoneAction::prepareRippleStartPosition() const {

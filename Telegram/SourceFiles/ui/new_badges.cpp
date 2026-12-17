@@ -13,7 +13,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 #include "styles/style_info.h"
 #include "styles/style_settings.h"
-#include "styles/style_window.h"
 
 namespace Ui {
 
@@ -73,18 +72,6 @@ not_null<Ui::RpWidget*> CreateNewBadge(
 	return badge;
 }
 
-void AddToRight(not_null<Ui::RpWidget*> parent) {
-	const auto badge = CreateNewBadge(parent, tr::lng_bot_side_menu_new());
-
-	parent->sizeValue(
-	) | rpl::on_next([=](QSize size) {
-		badge->moveToRight(
-			st::mainMenuButton.padding.right(),
-			(size.height() - badge->height()) / 2,
-			size.width());
-	}, badge->lifetime());
-}
-
 void AddAfterLabel(
 		not_null<Ui::RpWidget*> parent,
 		not_null<Ui::RpWidget*> label) {
@@ -102,7 +89,14 @@ void AddAfterLabel(
 void AddAfterButtonText(
 		not_null<Ui::RpWidget*> button,
 		rpl::producer<QString> text,
-		const style::SettingsButton &st) {
+		const style::SettingsButton &st,
+		QDate firstPublicReleaseDateWithBadge,
+		int extraDays) {
+	const auto expires = firstPublicReleaseDateWithBadge.addMonths(2)
+		.addDays(extraDays);
+	if (QDate::currentDate() >= expires) {
+		return;
+	}
 	const auto badge = CreateNewBadge(
 		button,
 		tr::lng_premium_summary_new_badge());

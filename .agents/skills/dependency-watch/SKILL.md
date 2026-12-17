@@ -1,13 +1,14 @@
 ---
 name: dependency-watch
-description: Audit Telegram Desktop dependencies on freshly fetched origin/dev for releases and security fixes, including upstream lag and backport candidates in patched forks. Use for the scheduled dependency monitor or an explicitly requested dependency report.
+description: Audit Telegram Desktop dependencies on freshly fetched private/alpha for releases and security fixes, including upstream lag and backport candidates in patched forks. Use for the scheduled dependency monitor or an explicitly requested dependency report.
 ---
 
 # Dependency watch
 
-Produce an advisory report about dependencies consumed by `origin/dev`. This
+Produce an advisory report about dependencies consumed by `private/alpha`. This
 workflow does not bump dependencies, build Telegram, create queue records, commit,
-push, open PRs, or apply backports. Those are separate implementation requests.
+push, open issues or PRs, post comments, or apply backports. Those are separate
+implementation requests.
 
 ## Snapshot and scope
 
@@ -17,7 +18,7 @@ Run from the repository root:
 python3 .agents/skills/dependency-watch/scripts/watch.py snapshot
 ```
 
-The helper fetches only `origin/dev`, resolves it once, and reads Git blobs at
+The helper fetches only `private/alpha`, resolves it once, and reads Git blobs at
 that exact commit without switching branches or touching working files. It
 prints the snapshot directory and report storage root. A failed fetch is a
 failed current check; do not present an older remote ref as freshly checked.
@@ -57,6 +58,16 @@ independently, including advisories published since a release. Search vendor
 security pages and GHSA/OSV/CVE sources as appropriate; native C/C++ projects may
 not have package identifiers in advisory databases. Absence from a database is
 not evidence of safety. Cite primary sources and dates for actionable claims.
+
+On every run check open and recently updated issues and PRs in the repositories
+that supply our patches, including `desktop-app/patches` and the consumed
+forks. Include older open reports on the first pass and reports closed since
+the last successful check. Record the tracker URL and last successful check;
+carry a gap forward if pagination or access fails. Check each relevant report
+against the consumed revision and the published fix. For a shipped regression,
+identify the first affected beta and stable recipes and verify a distributed
+artifact when available. Keep a confirmed shipped regression in the pressing
+block until the affected channel has picked up the fix.
 
 Use `watch.py compare CURRENT CANDIDATE` for ordinary three-component stable
 versions. It rejects prereleases and unsupported schemes as `unknown`; inspect
@@ -104,9 +115,19 @@ upstream commits and open bug reports/PRs, not only release tags or CVEs.
 On the first audit establish a baseline across all discovered dependencies.
 On subsequent runs reuse verified source mappings, imported revisions and
 backport evidence, but refresh release/advisory metadata on every scheduled run
-even if `origin/dev` did not move. Recheck evidence when a pin, patch set, relevant code, upstream fix
-or advisory changes. First inspect high-exposure libraries and existing urgent
-findings, then finish the rest. Follow API pagination; conditional requests and
+even if `private/alpha` did not move. For patched dependencies, record the last
+reviewed upstream maintenance commit alongside the consumed pin and patch-set
+revision. When that branch advances between tags, check the new range for
+prerequisites, corrections and reversions affecting our patches. Recheck the
+affected findings when these inputs, relevant code or advisories change.
+When a recipe switches base or fork branch, revisit previously resolved
+findings for that dependency. Record the equivalent fix in the newly consumed
+source after applying that platform's patches. If equivalence is uncertain,
+reopen the affected configuration for review and retain the earlier resolution
+with its original revision and channel. Compare against the last saved report
+when an intervening run produced only a snapshot.
+First inspect high-exposure libraries and existing urgent findings, then finish
+the rest. Follow API pagination; conditional requests and
 cached Git objects can reduce work without skipping unresolved history.
 
 Maintain `latest.json` with the snapshot commit/time, per-dependency check times,
@@ -132,7 +153,7 @@ of recent commit subjects does not complete a security review of an older tail.
 Save `report.md` and `findings.json` beside that run's snapshot, then replace
 `latest.md` and `latest.json` in the storage root using temporary files and atomic
 rename. Preserve prior run reports. Date reports in Asia/Dubai and give the exact
-`origin/dev` commit, fetch time, and whether the audit was complete or partial.
+`private/alpha` commit, fetch time, and whether the audit was complete or partial.
 
 Use two main blocks, in this order:
 

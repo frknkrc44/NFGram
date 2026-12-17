@@ -12,11 +12,9 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_chat_filters.h"
 #include "data/data_premium_limits.h"
 #include "data/data_session.h"
-#include "data/data_user.h"
 #include "history/history.h"
 #include "lang/lang_keys.h"
 #include "main/main_account.h"
-#include "main/main_app_config.h"
 #include "main/main_session.h"
 #include "ui/widgets/labels.h"
 #include "ui/wrap/vertical_layout.h"
@@ -75,7 +73,7 @@ public:
 		bool forceRound) override;
 
 	void paintStatusText(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,
@@ -197,7 +195,7 @@ PaintRoundImageCallback ExceptionRow::generatePaintUserpicCallback(
 	if (forceRound && peer->isForum()) {
 		return ForceRoundUserpicCallback(peer);
 	}
-	return [=](Painter &p, int x, int y, int outerWidth, int size) mutable {
+	return [=](QPainter &p, int x, int y, int outerWidth, int size) mutable {
 		using namespace Ui;
 		if (saved) {
 			EmptyUserpic::PaintSavedMessages(p, x, y, outerWidth, size);
@@ -210,7 +208,7 @@ PaintRoundImageCallback ExceptionRow::generatePaintUserpicCallback(
 }
 
 void ExceptionRow::paintStatusText(
-		Painter &p,
+		QPainter &p,
 		const style::PeerListItem &st,
 		int x,
 		int y,

@@ -20,6 +20,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "test/test_runner.h"
 #include "test/test_widgets.h"
 #include "ui/effects/animation_value.h"
+#include "ui/widgets/dropdown_menu.h"
 #include "ui/widgets/menu/menu_add_action_callback.h"
 #include "ui/widgets/menu/menu_add_action_callback_factory.h"
 #include "ui/widgets/menu/menu_common.h"
@@ -35,7 +36,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QKeyEvent>
 #include <QtGui/QWindow>
 #include <QtWidgets/QApplication>
-#include <QAction>
 
 #include "styles/style_widgets.h"
 
@@ -103,6 +103,30 @@ struct Fixture {
 		.arg(state->appearingWidth)
 		.arg(state->appearingHeight)
 		.arg(state->toggling ? 1 : 0);
+}
+
+// Ui::PopupMenu::animatePhaseValue() is an rpl::variable's value(), so the
+// current phase arrives inside the subscription.
+[[nodiscard]] Ui::PopupMenu::AnimatePhase ReadAnimatePhase(
+		not_null<Ui::PopupMenu*> menu) {
+	auto result = Ui::PopupMenu::AnimatePhase::Hidden;
+	auto lifetime = rpl::lifetime();
+	menu->animatePhaseValue(
+	) | rpl::take(1) | rpl::on_next([&](Ui::PopupMenu::AnimatePhase phase) {
+		result = phase;
+	}, lifetime);
+	return result;
+}
+
+[[nodiscard]] QString AnimatePhaseName(Ui::PopupMenu::AnimatePhase phase) {
+	using Phase = Ui::PopupMenu::AnimatePhase;
+	switch (phase) {
+	case Phase::Hidden: return u"hidden"_q;
+	case Phase::StartShow: return u"start-show"_q;
+	case Phase::Shown: return u"shown"_q;
+	case Phase::StartHide: return u"start-hide"_q;
+	}
+	Unexpected("Phase in Test::AnimatePhaseName.");
 }
 
 // The opening-turn grab row, decided on the state the grab's own paint
@@ -269,13 +293,13 @@ void TakeFreshMenu(ContextMenuReading &result) {
 	result.parentIdentity = parent ? WidgetDescription(parent) : u"none"_q;
 	result.parentIsReceiver = (parent != nullptr)
 		&& (parent == result.receiverWidget.data());
-	const auto &actions = menu->actions();
+	const auto &actions = menu->items();
 	result.actions = int(actions.size());
 	for (const auto &action : actions) {
 		if (action->isSeparator()) {
 			++result.separators;
 		} else {
-			// An entry whose QAction carries no text stays in place as an
+			// An entry whose row carries no text stays in place as an
 			// empty string, so positions in |texts| match the menu's.
 			result.texts.push_back(action->text());
 		}
@@ -339,9 +363,9 @@ struct ContextMenuSelfTest {
 	base::unique_qptr<ContextMenuHost> remote;
 	base::unique_qptr<ContextMenuHost> refusals;
 	base::unique_qptr<Ui::RpWidget> elsewhere;
-	base::unique_qptr<Ui::RpWidget> premiseOwner;
+	base::unique_qptr<Ui::Menu::Menu> premiseOwner;
 	base::unique_qptr<QObject> marker;
-	QPointer<QAction> premise;
+	QPointer<Ui::Menu::ItemBase> premise;
 	base::flat_map<QString, int> runs;
 	ContextMenuReading positive;
 	ContextMenuReading keyboard;
@@ -449,13 +473,6 @@ void ContextMenuHost::contextMenuEvent(QContextMenuEvent *e) {
 		_menu = base::make_unique_q<Ui::PopupMenu>(this);
 		_menu->addAction(kContextTwin, [=] { ran(kContextTwin); });
 		_menu->addAction(kContextTwin, [=] { ran(kContextTwin); });
-		// The submenu entry built the product way: MenuCallback's
-		// .fillSubmenu sets a dummy child QMenu on the entry and creates
-		// the submenu through ensureSubmenu, parented to and owned by
-		// _menu. Never PopupMenu::addAction(text,
-		// std::make_unique<Ui::PopupMenu>(nullptr)): lib_ui's
-		// Menu::addAction(text, std::unique_ptr<QMenu>) leaks a
-		// parentless QMenu on that route.
 		const auto add = Ui::Menu::CreateAddActionCallback(_menu.get());
 		add({
 			.text = kContextSubmenu,
@@ -507,7 +524,7 @@ void ContextMenuHost::fill(not_null<Ui::PopupMenu*> menu) {
 	state->remote = base::make_unique_q<ContextMenuHost>(parent, ran);
 	state->refusals = base::make_unique_q<ContextMenuHost>(parent, ran);
 	state->elsewhere = base::make_unique_q<Ui::RpWidget>(parent);
-	state->premiseOwner = base::make_unique_q<Ui::RpWidget>(parent);
+	state->premiseOwner = base::make_unique_q<Ui::Menu::Menu>(parent);
 	state->marker = base::make_unique_q<QObject>();
 	state->at = state->host->rect().center();
 	return true;
@@ -559,7 +576,7 @@ PopupMenuReading ReadPopupMenu(QWidget *widget) {
 	result.height = menu->height();
 	// Read on the popup itself, which forwards to the inner menu
 	// (PopupMenu::actions in ui/widgets/popup_menu.h and popup_menu.cpp).
-	result.actions = int(menu->actions().size());
+	result.actions = int(menu->items().size());
 	return result;
 }
 
@@ -580,19 +597,23 @@ QString PopupMenuDetails(QWidget *widget) {
 		return u"the resolved widget is not a Ui::PopupMenu: %1"_q
 			.arg(reading.identity);
 	}
+	const auto phase = ReadAnimatePhase(dynamic_cast<Ui::PopupMenu*>(widget));
 	return u"menu %1 visible=%2 size=%3x%4 actions=%5 showingContent=%6 "
-		"transparent=%7 - showingContent is reported and never required: "
-		"PopupMenu::startShowAnimation() calls hideChildren() and only the "
-		"final paintEvent's Ui::PostponeCall calls showChildren() again, so "
-		"a readiness over menu()->isVisible() can wait until the popup dies "
-		"of a focus-out"_q
+		"transparent=%7 phase=%8 - CapturePopupMenu takes a translucent "
+		"popup only at phase=shown, read after its own grab: "
+		"PopupMenu::startShowAnimation() calls hideChildren() and sets "
+		"start-show, and only the Ui::PostponeCall queued by the paintEvent "
+		"that draws the show animation's final frame calls showChildren() "
+		"and sets shown, so the capture's grab is a paint that advances the "
+		"phase; showingContent is reported, never required"_q
 		.arg(reading.identity)
 		.arg(reading.visible ? 1 : 0)
 		.arg(reading.width)
 		.arg(reading.height)
 		.arg(reading.actions)
 		.arg(reading.showingContent ? 1 : 0)
-		.arg(reading.transparent ? 1 : 0);
+		.arg(reading.transparent ? 1 : 0)
+		.arg(AnimatePhaseName(phase));
 }
 
 void CapturePopupMenu(
@@ -624,14 +645,30 @@ void CapturePopupMenu(
 			},
 		});
 	}
-	// The shared prepared capture, never a grab-check-save of its own: its
-	// blank-frame refusal is what decides when a show animation has left a
-	// frame worth saving, and it refuses without logging, so a menu that is
-	// still opening costs ticks rather than failures.
+	// The shared prepared capture, never a grab-check-save of its own: it
+	// refuses without logging, so a menu that is still opening costs ticks
+	// rather than failures. A non-blank show-animation frame can still miss
+	// the last rows, so on a translucent popup the readiness also waits for
+	// AnimatePhase::Shown. Runner::captureAndInspect calls it only after
+	// PreparedWidgetCapture::prepare() has grabbed, and that grab is a
+	// synchronous PopupMenu::paintEvent: once the Animations Manager has
+	// ended the animation, a grab draws the final frame and queues the
+	// Ui::PostponeCall that sets Shown, which runs when that posted Runner
+	// tick unwinds, and the next tick's grab saves the live rows. A popup
+	// without translucency runs no show animation and never sets the phase
+	// (docs/helpers/test_menu.md#the-final-frame-wait).
 	runner->captureAndInspect(
 		name,
 		resolve,
-		[](QWidget *widget) { return PopupMenuReady(widget); },
+		[](QWidget *widget) {
+			if (!PopupMenuReady(widget)) {
+				return false;
+			}
+			using Phase = Ui::PopupMenu::AnimatePhase;
+			const auto menu = dynamic_cast<Ui::PopupMenu*>(widget);
+			return !menu->useTransparency()
+				|| (ReadAnimatePhase(menu) == Phase::Shown);
+		},
 		inspect,
 		timeout,
 		[](QWidget *widget) { return PopupMenuDetails(widget); },
@@ -646,6 +683,7 @@ void AppendPopupMenuCaptureSelfTest(not_null<Runner*> runner) {
 		QString oneShotReason;
 		std::optional<Ui::PopupMenu::ShowState> preGrabShowState;
 		std::optional<Ui::PopupMenu::ShowState> grabShowState;
+		std::optional<Ui::PopupMenu::ShowState> latestShowState;
 		bool openTurnReady = false;
 		bool oneShotAccepted = false;
 		bool built = false;
@@ -685,6 +723,36 @@ void AppendPopupMenuCaptureSelfTest(not_null<Runner*> runner) {
 			u"the captured popup is the self-test's own menu, carrying the "
 			"actions the fixture put in it"_q,
 			PopupMenuDetails(widget));
+		// The final-frame row: the menu's own last show state says whether
+		// the accepted grab came after the show animation's final frame, and
+		// each row's crop of the saved image says that row was painted
+		// (docs/helpers/test_menu.md#the-final-frame-wait).
+		auto rows = 0;
+		auto painted = 0;
+		if (const auto menu = dynamic_cast<Ui::PopupMenu*>(widget)) {
+			for (const auto &item : menu->items()) {
+				const auto rect = QRect(
+					item->mapTo(menu, QPoint()),
+					item->size());
+				++rows;
+				if (!LooksBlank(Crop(image, DevicePixelRect(rect, ratio)))) {
+					++painted;
+				}
+			}
+		}
+		const auto &last = state->latestShowState;
+		Check(
+			last
+				&& !last->appearing
+				&& !last->toggling
+				&& (rows == kSelfTestActions)
+				&& (painted == rows),
+			u"a menu captured right after popup() shows all its rows, from a "
+			"frame taken after the show animation finished"_q,
+			u"lastShowState={%1} rows=%2 painted=%3"_q
+				.arg(ShowStateText(last))
+				.arg(rows)
+				.arg(painted));
 	};
 
 	runner->add({
@@ -706,6 +774,15 @@ void AppendPopupMenuCaptureSelfTest(not_null<Runner*> runner) {
 			ArmPopupHold(runner, u"popup-menu-self-test"_q);
 			Note(ConsoleLockText(ReadConsoleLock()));
 			const auto menu = state->fixture.menu.get();
+			// The capture legs' final-frame row reads the last state the menu
+			// emitted before their inspect. Owned by the menu, so it spans
+			// both legs and ends with the fixture; each popup() emits
+			// appearing=1 from startShowAnimation() first, so the first leg's
+			// final state never stands in for the second's.
+			menu->showStateValue(
+			) | rpl::on_next([=](const Ui::PopupMenu::ShowState &shown) {
+				state->latestShowState = shown;
+			}, menu->lifetime());
 			// The menu's own account of what it painted, which decides the
 			// one-shot grab row below. showStateValue() fires synchronously -
 			// from startShowAnimation() and from every paintEvent while the
@@ -842,11 +919,13 @@ void AppendPopupMenuCaptureSelfTest(not_null<Runner*> runner) {
 			const auto details = PopupMenuDetails(resolve());
 			Check(
 				details.contains(u"showingContent="_q)
+					&& details.contains(u"phase="_q)
 					&& details.contains(
-						u"showingContent is reported and never required"_q)
+						u"only at phase=shown, read after its own grab"_q)
 					&& details.contains(u"hideChildren()"_q),
-				u"every menu reading prints showingContent together with "
-				"the mechanism that makes it a report and never a gate"_q,
+				u"every menu reading prints showingContent and the show "
+				"phase together with the mechanism the capture's final-frame "
+				"wait reads"_q,
 				details);
 			const auto root = PaintingLayerRoot(resolve());
 			Check(
@@ -1096,8 +1175,8 @@ MenuTrigger TriggerContextMenuAction(
 		return result;
 	}
 	auto texts = QStringList();
-	auto matches = std::vector<QAction*>();
-	for (const auto &action : menu->actions()) {
+	auto matches = std::vector<Ui::Menu::ItemBase*>();
+	for (const auto &action : menu->items()) {
 		if (action->isSeparator()) {
 			continue;
 		}
@@ -1119,20 +1198,18 @@ MenuTrigger TriggerContextMenuAction(
 			.arg(result.matches);
 	} else if (!matches.front()->isEnabled()) {
 		result.refusal = MenuTriggerRefusal::ActionDisabled;
-		result.reason = u"the entry is disabled: a user cannot trigger it, "
-			"and Qt 5's QAction::activate would still emit triggered for "
-			"it while Qt 6's ignores it, so it is refused on both"_q;
-	} else if (matches.front()->menu()) {
+		result.reason = u"the entry is disabled"_q;
+	} else if (matches.front()->hasSubmenu()) {
 		result.refusal = MenuTriggerRefusal::SubmenuEntry;
-		result.reason = u"the entry carries a QMenu, so a user's click opens "
+		result.reason = u"the entry has a submenu, so a user's click opens "
 			"its submenu instead of running its callback, and nothing was "
 			"triggered"_q;
 	} else {
-		const auto action = QPointer<QAction>(matches.front());
+		const auto action = QPointer<Ui::Menu::ItemBase>(matches.front());
 		Settle([&] {
 			action->trigger();
 			// Exactly the calls posted to this action - the queued
-			// CreateAction callback - and no other receiver's.
+			// callback - and no other receiver's.
 			if (action) {
 				QCoreApplication::sendPostedEvents(
 					action.data(),
@@ -1473,17 +1550,16 @@ void AppendContextMenuReaderSelfTest(not_null<Runner*> runner) {
 
 	runner->add({
 		.name = u"context menu reader self-test: triggering an entry "
-			"delivers its CreateAction callback before the call returns"_q,
+			"delivers its queued callback before the call returns"_q,
 		.skipReason = gate,
 		.run = [=] {
 			state->host->setMode(HostMode::Build);
 			state->delivery = OpenContextMenu(state->host.get(), state->at);
 			// The premise, owned by a plain widget rather than the popup,
 			// so a popup the console closes cannot drop its queued call: a
-			// raw trigger() of a CreateAction action leaves its callback
+			// raw trigger() of a menu row leaves its callback
 			// queued.
-			state->premise = Ui::Menu::CreateAction(
-				state->premiseOwner.get(),
+			state->premise = state->premiseOwner->addAction(
 				kContextPremise,
 				[raw] { ++raw->runs[kContextPremise]; }).get();
 			state->premise->trigger();
@@ -1522,7 +1598,7 @@ void AppendContextMenuReaderSelfTest(not_null<Runner*> runner) {
 					&& (first.matches == 1)
 					&& (state->firstAtReturn == 1)
 					&& (state->turnsAtReturn == state->turnsBefore),
-				u"trigger: the CreateAction callback's sentinel is set when "
+				u"trigger: the queued callback's sentinel is set when "
 				"TriggerContextMenuAction returns, before any event-loop "
 				"turn - a queued marker posted just before it had not run "
 				"yet"_q,
@@ -1538,8 +1614,8 @@ void AppendContextMenuReaderSelfTest(not_null<Runner*> runner) {
 				(state->premiseAtReturn == 0)
 					&& (state->premiseAfterHelper == 0)
 					&& (premiseRuns == 1),
-				u"premise: a raw QAction::trigger() of a "
-				"Ui::Menu::CreateAction action leaves its callback queued "
+				u"premise: a raw ItemBase::trigger() of a "
+				"standard menu row leaves its callback queued "
 				"until a later turn, and the helper delivered no other "
 				"receiver's queued call"_q,
 				u"premiseAtReturn=%1 premiseAfterHelper=%2 "
@@ -1707,11 +1783,9 @@ const auto kItemTwin = u"Harness item Twin"_q;
 const auto kItemAbsent = u"Harness item Absent"_q;
 const auto kItemOrdinary = u"Harness item Ordinary"_q;
 const auto kItemTripwire = u"Harness item Tripwire"_q;
+const auto kItemDropdown = u"Harness item Dropdown"_q;
 
-// The shape of AboutAction (ui/boxes/peer_qr_box.cpp) this route exists for:
-// its own QAction with no text, a "<label>, <about>" accessible name, Return
-// on the selected row clicking it from the keyboard, and the callback
-// connected directly to that QAction. Painted with the Menu's style only.
+// Models AboutAction with a separate accessible name and direct callback.
 class HarnessCustomRow final : public Ui::Menu::ItemBase {
 public:
 	HarnessCustomRow(
@@ -1723,7 +1797,6 @@ public:
 	QString accessibilityName() override;
 
 	bool isEnabled() const override;
-	not_null<QAction*> action() const override;
 
 	void handleKeyPress(not_null<QKeyEvent*> e) override;
 
@@ -1733,7 +1806,6 @@ protected:
 private:
 	int contentHeight() const override;
 
-	const not_null<QAction*> _dummyAction;
 	const style::Menu &_st;
 	const QString _label;
 	const bool _enabled = false;
@@ -1764,15 +1836,19 @@ struct MenuItemLookup {
 };
 
 // One activation case. A replacement popup or row goes into |replacement|
-// and |fresh|, never over the original handles under test.
+// and |fresh|, never over the original handles under test. The dropdown case
+// keeps its menu in |dropdown| instead of |popup|, and |hiding| is its second
+// try after the Return.
 struct MenuItemCase {
 	base::unique_qptr<Ui::PopupMenu> popup;
 	base::unique_qptr<Ui::PopupMenu> replacement;
+	base::unique_qptr<Ui::DropdownMenu> dropdown;
 	QPointer<Ui::Menu::ItemBase> target;
 	QPointer<Ui::Menu::ItemBase> fresh;
 	MenuItemReading reading;
 	MenuItemReading freshReading;
 	MenuItemActivation activation;
+	MenuItemProbe hiding;
 	int targetRuns = 0;
 	int targetRunsAtReturn = 0;
 	int freshRuns = 0;
@@ -1790,6 +1866,7 @@ struct MenuItemSelfTest {
 	MenuItemCase stashed;
 	MenuItemCase downPopupGone;
 	MenuItemCase downStashed;
+	MenuItemCase dropdown;
 	QPointer<QWidget> parent;
 	QString gate;
 	QPoint at;
@@ -1811,7 +1888,6 @@ HarnessCustomRow::HarnessCustomRow(
 	bool enabled,
 	Fn<void()> callback)
 : ItemBase(parent, parent->st())
-, _dummyAction(Ui::CreateChild<QAction>(parent.get()))
 , _st(parent->st())
 , _label(label)
 , _enabled(enabled) {
@@ -1833,10 +1909,6 @@ bool HarnessCustomRow::isEnabled() const {
 	return _enabled;
 }
 
-not_null<QAction*> HarnessCustomRow::action() const {
-	return _dummyAction;
-}
-
 void HarnessCustomRow::handleKeyPress(not_null<QKeyEvent*> e) {
 	const auto key = e->key();
 	if (isSelected() && (key == Qt::Key_Enter || key == Qt::Key_Return)) {
@@ -1845,15 +1917,16 @@ void HarnessCustomRow::handleKeyPress(not_null<QKeyEvent*> e) {
 }
 
 void HarnessCustomRow::paintEvent(QPaintEvent *e) {
-	auto p = Painter(this);
+	auto p = QPainter(this);
 	const auto &padding = _st.itemPadding;
 	const auto &font = _st.itemStyle.font;
 	p.fillRect(rect(), isSelected() ? _st.itemBgOver : _st.itemBg);
 	p.setFont(font);
 	p.setPen(_enabled ? _st.itemFg : _st.itemFgDisabled);
-	p.drawTextLeft(padding.left(), padding.top(), width(), _label);
+	Ui::DrawTextLeft(p, padding.left(), padding.top(), width(), _label);
 	p.setPen(_st.itemFgShortcut);
-	p.drawTextLeft(
+	Ui::DrawTextLeft(
+		p,
 		padding.left(),
 		padding.top() + font->height,
 		width(),
@@ -1864,6 +1937,30 @@ int HarnessCustomRow::contentHeight() const {
 	return _st.itemPadding.top()
 		+ 2 * _st.itemStyle.font->height
 		+ _st.itemPadding.bottom();
+}
+
+// The Ui::Menu of a Ui::PopupMenu or a Ui::DropdownMenu; null for anything
+// else, a null widget included.
+[[nodiscard]] Ui::Menu::Menu *MenuOf(QWidget *widget) {
+	if (const auto popup = dynamic_cast<Ui::PopupMenu*>(widget)) {
+		return popup->menu().get();
+	} else if (const auto dropdown = dynamic_cast<Ui::DropdownMenu*>(widget)) {
+		return dropdown->menu().get();
+	}
+	return nullptr;
+}
+
+// A popup is open as PopupMenuReady says. A dropdown is open while it is
+// shown and not fading out: isVisible(), not !isHidden(), because a
+// dropdown in a hidden window takes no input, and never isHiding(), because
+// a fading dropdown has hidden its rows - the state a Test::Click Leave
+// leaves a dropdown in when it watches its toggle
+// (docs/helpers/test_menu.md#dropdown-menus).
+[[nodiscard]] bool OpenForInput(not_null<QWidget*> widget) {
+	if (const auto dropdown = dynamic_cast<Ui::DropdownMenu*>(widget.get())) {
+		return dropdown->isVisible() && !dropdown->isHiding();
+	}
+	return PopupMenuReady(widget.get());
 }
 
 // Before any key and after every Down. The recheck by name confirms only
@@ -1877,12 +1974,13 @@ int HarnessCustomRow::contentHeight() const {
 		result.reason = reason;
 		return BoundRow();
 	};
-	const auto popup = dynamic_cast<Ui::PopupMenu*>(reading.popup.data());
-	const auto menu = popup ? popup->menu().get() : nullptr;
+	const auto popup = reading.popup.data();
+	const auto menu = MenuOf(popup);
 	const auto item = dynamic_cast<Ui::Menu::ItemBase*>(reading.item.data());
-	const auto action = qobject_cast<QAction*>(reading.action.data());
-	if (!popup) {
-		return refuse(Refusal::MenuGone, u"the captured popup is gone"_q);
+	if (!menu) {
+		return refuse(
+			Refusal::MenuGone,
+			u"the captured popup or dropdown is gone"_q);
 	} else if (menu != reading.menu.data()) {
 		return refuse(
 			Refusal::MenuReplaced,
@@ -1890,14 +1988,13 @@ int HarnessCustomRow::contentHeight() const {
 	} else if (!item) {
 		return refuse(Refusal::ItemGone, u"the captured row is gone"_q);
 	}
-	const auto stale = !action
-		? u"its QAction was destroyed"_q
-		: (item->parentWidget() != menu)
+	const auto stale = (item->parentWidget() != menu)
 		? u"it left the captured Menu"_q
-		: (item->action().get() != action)
-		? u"it answers another QAction"_q
-		: (menu->itemForAction(action) != item)
-		? u"the Menu maps its QAction to another row"_q
+		: !ranges::contains(
+			menu->items(),
+			item,
+			&base::unique_qptr<Ui::Menu::ItemBase>::get)
+		? u"it is no longer listed in the Menu"_q
 		: (item->accessibilityName() != reading.name)
 		? u"its accessible name changed"_q
 		: QString();
@@ -1907,14 +2004,16 @@ int HarnessCustomRow::contentHeight() const {
 	const auto current = ReadMenuItem(popup, reading.name);
 	if (!current.found()) {
 		return refuse(current.refusal, current.reason);
-	} else if (!PopupMenuReady(popup)) {
-		return refuse(Refusal::MenuGone, u"the popup is not open for input"_q);
+	} else if (!OpenForInput(popup)) {
+		return refuse(
+			Refusal::MenuGone,
+			u"the popup or dropdown is not open for input"_q);
 	}
 	return { .menu = menu, .item = item };
 }
 
 [[nodiscard]] MenuItemProbe Probe(
-		not_null<Ui::PopupMenu*> popup,
+		not_null<QWidget*> popup,
 		const QString &name) {
 	auto reading = ReadMenuItem(popup, name);
 	auto keys = ActivateMenuItem(reading);
@@ -1948,7 +2047,7 @@ not_null<Ui::Menu::ItemBase*> AddCustomRow(
 			label,
 			enabled,
 			std::move(callback)));
-	return popup->menu()->itemForAction(action);
+	return action;
 }
 
 // The ordinary row goes first, so a screen reader's preselection of the
@@ -1968,7 +2067,7 @@ not_null<Ui::Menu::ItemBase*> OpenCase(
 		Counter(&c->targetRuns)).get();
 	popup->popup(state->at);
 	c->reading = ReadMenuItem(popup, FullItemName(kItemTarget));
-	return popup->menu()->itemForAction(tripwire);
+	return tripwire.get();
 }
 
 void StashTwin(not_null<MenuItemCase*> c) {
@@ -2047,7 +2146,7 @@ void RunLookup(not_null<MenuItemSelfTest*> state) {
 	const auto popup = lookup->popup.get();
 	const auto other = Counter(&lookup->otherRuns);
 	const auto ordinary = popup->addAction(kItemOrdinary, other);
-	lookup->sibling = popup->menu()->itemForAction(ordinary);
+	lookup->sibling = ordinary.get();
 	lookup->target = AddCustomRow(
 		popup,
 		kItemTarget,
@@ -2128,6 +2227,29 @@ void RunAcrossInput(not_null<MenuItemSelfTest*> state) {
 	ActivateCase(stashed);
 }
 
+// An ordinary text row of a Ui::DropdownMenu, the row type of the group
+// call panel's menu, behind an ordinary row and a separator, so Down keys
+// are needed. The dropdown is shown the product way and driven in this
+// same call, while its show animation still hides the rows. After the
+// Return it is fading out, and a second try must refuse with no key. The
+// row's callback is queued (Ui::Menu::Action::invokeHandler), so the
+// stage's then counts it.
+void RunDropdown(not_null<MenuItemSelfTest*> state) {
+	const auto c = &state->dropdown;
+	c->dropdown = base::make_unique_q<Ui::DropdownMenu>(state->parent.data());
+	const auto dropdown = c->dropdown.get();
+	dropdown->addAction(kItemOrdinary, Counter(&c->otherRuns));
+	dropdown->addSeparator();
+	c->target = dropdown->addAction(
+		kItemDropdown,
+		Counter(&c->targetRuns)).get();
+	dropdown->showAnimated(Ui::PanelAnimation::Origin::TopLeft);
+	c->reading = ReadMenuItem(dropdown, kItemDropdown);
+	c->activation = ActivateMenuItem(c->reading);
+	c->targetRunsAtReturn = c->targetRuns;
+	c->hiding = Probe(dropdown, kItemDropdown);
+}
+
 [[nodiscard]] QString CaseDetails(
 		const QString &name,
 		const MenuItemCase &c) {
@@ -2204,8 +2326,7 @@ void CheckLookup(not_null<MenuItemSelfTest*> state) {
 			&& item
 			&& (reading.popup.data() == popup)
 			&& (reading.menu.data() == popup->menu().get())
-			&& (reading.item.data() == item)
-			&& (reading.action.data() == item->action().get());
+			&& (reading.item.data() == item);
 	};
 	using Refusal = MenuItemRefusal;
 	const auto refused = [&](
@@ -2215,7 +2336,6 @@ void CheckLookup(not_null<MenuItemSelfTest*> state) {
 		return (probe.reading.refusal == refusal)
 			&& (probe.reading.matches == matches)
 			&& probe.reading.item.isNull()
-			&& probe.reading.action.isNull()
 			&& (probe.keys.refusal == refusal)
 			&& !probe.keys.steps
 			&& !probe.keys.returnSent
@@ -2227,11 +2347,11 @@ void CheckLookup(not_null<MenuItemSelfTest*> state) {
 			+ MenuItemActivationDetails(probe.keys)
 			+ runs;
 	};
-	const auto text = target ? target->action()->text() : u"(gone)"_q;
+	const auto text = target ? target->text() : u"(gone)"_q;
 	const auto name = target ? target->accessibilityName() : QString();
 	Check(
 		text.isEmpty() && (name == FullItemName(kItemTarget)),
-		u"menu item self-test: lookup: the custom row's QAction has no "
+		u"menu item self-test: lookup: the custom row has no "
 		"text, and its accessible name is its label and description"_q,
 		u"actionText=\"%1\" accessibleName=\"%2\""_q.arg(text, name));
 	Check(
@@ -2239,7 +2359,7 @@ void CheckLookup(not_null<MenuItemSelfTest*> state) {
 			&& bound(lookup.ordinary, lookup.sibling.data())
 			&& quiet,
 		u"menu item self-test: lookup: the full name binds exactly the "
-		"custom row, its QAction, the popup and its current Menu, and the "
+		"custom row, the popup and its current Menu, and the "
 		"same walk finds the ordinary sibling"_q,
 		MenuItemReadingDetails(lookup.exact)
 			+ u" sibling={"_q
@@ -2358,6 +2478,42 @@ void CheckAcrossInput(not_null<MenuItemSelfTest*> state) {
 		CaseDetails(u"menu stashed across Down"_q, stashed));
 }
 
+void CheckDropdown(const MenuItemCase &c) {
+	const auto dropdown = c.dropdown.get();
+	const auto details = CaseDetails(u"dropdown"_q, c)
+		+ u" hiding={"_q
+		+ MenuItemReadingDetails(c.hiding.reading)
+		+ u" "_q
+		+ MenuItemActivationDetails(c.hiding.keys)
+		+ u"}"_q;
+	Check(
+		c.reading.found()
+			&& dropdown
+			&& (c.reading.popup.data() == dropdown)
+			&& (c.reading.menu.data() == dropdown->menu().get())
+			&& !c.target.isNull()
+			&& (c.reading.item.data() == c.target.data())
+			&& c.activation.activated()
+			&& (c.activation.steps > 0)
+			&& (c.activation.steps <= c.activation.bound)
+			&& (c.targetRuns == 1)
+			&& !c.otherRuns,
+		u"menu item self-test: dropdown: an ordinary row of a "
+		"Ui::DropdownMenu is bound by its accessible name, and real Down "
+		"and Return keys run its callback exactly once"_q,
+		details);
+	Check(
+		c.hiding.reading.found()
+			&& (c.hiding.keys.refusal == MenuItemRefusal::MenuGone)
+			&& !c.hiding.keys.steps
+			&& !c.hiding.keys.returnSent
+			&& (c.targetRuns == 1),
+		u"menu item self-test: dropdown: a second try on the same row, "
+		"while the dropdown fades out after the Return, refuses menu-gone "
+		"and sends no key"_q,
+		details);
+}
+
 // Idempotent: the teardown stage and Runner::onFinish both call it.
 int ReleaseMenuItemFixture(not_null<MenuItemSelfTest*> state) {
 	auto released = 0;
@@ -2380,6 +2536,10 @@ int ReleaseMenuItemFixture(not_null<MenuItemSelfTest*> state) {
 	for (const auto c : cases) {
 		release(c->popup);
 		release(c->replacement);
+	}
+	if (state->dropdown.dropdown) {
+		state->dropdown.dropdown = nullptr;
+		++released;
 	}
 	return released;
 }
@@ -2406,26 +2566,25 @@ MenuItemReading ReadMenuItem(
 		const QString &accessibleName) {
 	auto result = MenuItemReading();
 	result.name = accessibleName;
-	const auto popupMenu = dynamic_cast<Ui::PopupMenu*>(popup);
-	if (!popupMenu) {
+	const auto menu = MenuOf(popup);
+	if (!menu) {
 		result.refusal = MenuItemRefusal::MenuGone;
-		result.reason = u"no live Ui::PopupMenu was handed to the reader"_q;
+		result.reason = u"no live Ui::PopupMenu or Ui::DropdownMenu was handed "
+			"to the reader"_q;
 		return result;
 	}
-	const auto menu = popupMenu->menu().get();
-	result.popup = popupMenu;
+	result.popup = popup;
 	result.menu = menu;
 	auto match = static_cast<Ui::Menu::ItemBase*>(nullptr);
-	for (const auto &action : menu->actions()) {
-		if (action->isSeparator()) {
+	for (const auto &item : menu->items()) {
+		if (item->isSeparator()) {
 			continue;
-		} else if (const auto item = menu->itemForAction(action)) {
-			const auto name = item->accessibilityName();
-			result.names.push_back(name);
-			if (!accessibleName.isEmpty() && (name == accessibleName)) {
-				++result.matches;
-				match = item;
-			}
+		}
+		const auto name = item->accessibilityName();
+		result.names.push_back(name);
+		if (!accessibleName.isEmpty() && (name == accessibleName)) {
+			++result.matches;
+			match = item.get();
 		}
 	}
 	if (!match) {
@@ -2441,7 +2600,6 @@ MenuItemReading ReadMenuItem(
 		result.reason = u"the row is disabled, so keys cannot select it"_q;
 	} else {
 		result.item = match;
-		result.action = match->action().get();
 	}
 	return result;
 }
@@ -2458,7 +2616,7 @@ MenuItemActivation ActivateMenuItem(const MenuItemReading &reading) {
 	if (!row.item) {
 		return result;
 	}
-	result.bound = int(row.menu->actions().size());
+	result.bound = int(row.menu->items().size());
 	while ((row.menu->findSelectedAction() != row.item)
 		|| (row.item->lastTriggeredSource()
 			!= Ui::Menu::TriggeredSource::Keyboard)) {
@@ -2495,7 +2653,6 @@ QString MenuItemReadingDetails(const MenuItemReading &reading) {
 		u"popupAlive=%1"_q.arg(alive(reading.popup)),
 		u"menuAlive=%1"_q.arg(alive(reading.menu)),
 		u"itemAlive=%1"_q.arg(alive(reading.item)),
-		u"actionAlive=%1"_q.arg(alive(reading.action)),
 		u"names=[%1]"_q.arg(reading.names.join(u" | "_q)),
 	};
 	const auto line = u"menu item: "_q + fields.join(u" "_q);
@@ -2521,7 +2678,7 @@ QString MenuItemActivationDetails(const MenuItemActivation &activation) {
 
 void AppendMenuItemActivationSelfTest(not_null<Runner*> runner) {
 	// Every fixture row's callback points into the state, which outlives the
-	// rows: they die with their popups at teardown or in onFinish.
+	// rows: they die with their menus at teardown or in onFinish.
 	const auto state = std::make_shared<MenuItemSelfTest>();
 	runner->onFinish([=] { ReleaseMenuItemFixture(state.get()); });
 	const auto gate = [=] {
@@ -2551,11 +2708,17 @@ void AppendMenuItemActivationSelfTest(not_null<Runner*> runner) {
 		.then = [=] { CheckAcrossInput(state.get()); },
 	});
 	runner->add({
+		.name = u"menu item self-test: dropdown"_q,
+		.skipReason = gate,
+		.run = [=] { RunDropdown(state.get()); },
+		.then = [=] { CheckDropdown(state->dropdown); },
+	});
+	runner->add({
 		.name = u"menu item self-test: teardown"_q,
 		.run = [=] {
 			// No gate, so it also runs after the fixture gate fired.
 			const auto released = ReleaseMenuItemFixture(state.get());
-			Note(u"menu item self-test: fixture released, popups=%1"_q
+			Note(u"menu item self-test: fixture released, menus=%1"_q
 				.arg(released));
 		},
 	});

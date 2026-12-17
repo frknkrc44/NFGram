@@ -15,7 +15,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/compose/compose_show.h"
 #include "chat_helpers/emoji_suggestions_widget.h"
 #include "chat_helpers/message_field.h"
-#include "chat_helpers/tabbed_panel.h"
 #include "chat_helpers/tabbed_selector.h"
 #include "core/ui_integration.h"
 #include "data/stickers/data_custom_emoji.h"
@@ -30,7 +29,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "ui/boxes/confirm_box.h"
 #include "ui/controls/emoji_button.h"
-#include "ui/controls/send_button.h"
 #include "ui/effects/animations.h"
 #include "ui/effects/radial_animation.h"
 #include "ui/effects/reaction_fly_animation.h"
@@ -222,14 +220,15 @@ void ReceiveSomeMouseEvents(
 			langDayOfMonthFull(date),
 			lt_time,
 			time);
-	const auto action = Ui::Menu::CreateAction(parent, text, [] {});
-	action->setDisabled(true);
-	return base::make_unique_q<Ui::Menu::Action>(
-		menu->menu(),
+	auto result = base::make_unique_q<Ui::Menu::Action>(
+		parent,
 		st::storiesCommentSentAt,
-		action,
+		text,
+		nullptr,
 		nullptr,
 		nullptr);
+	result->setEnabled(false);
+	return result;
 }
 
 void ShowDeleteMessageConfirmation(
@@ -1222,7 +1221,7 @@ void MessagesUi::setupMessagesWidget() {
 				QImage::Format_ARGB32_Premultiplied);
 			_canvas.setDevicePixelRatio(ratio);
 		}
-		auto p = Painter(&_canvas);
+		auto p = QPainter(&_canvas);
 
 		p.setCompositionMode(QPainter::CompositionMode_Clear);
 		p.fillRect(QRect(QPoint(), scroll->size()), QColor(0, 0, 0, 0));
@@ -1620,7 +1619,7 @@ void MessagesUi::setupPinnedWidget() {
 				QImage::Format_ARGB32_Premultiplied);
 			_pinnedCanvas.setDevicePixelRatio(ratio);
 		}
-		auto p = Painter(&_pinnedCanvas);
+		auto p = QPainter(&_pinnedCanvas);
 
 		p.setCompositionMode(QPainter::CompositionMode_Clear);
 		p.fillRect(QRect(QPoint(), scroll->size()), QColor(0, 0, 0, 0));

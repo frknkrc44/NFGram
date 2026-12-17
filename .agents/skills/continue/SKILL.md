@@ -65,6 +65,49 @@ helper's `publish` command before selecting work. It recognizes a consolidation
 commit and revalidates its aliases and complete dependency graph after every
 rebase before pushing; never publish such a commit manually.
 
+Before selecting work, run `workspace.py route-ensure` for the checkout's
+routing worktree. Clean its `routing_dirty` paths only when no routing or
+consolidation worker, and no command they started, can still write there.
+Wait for a known live worker and account for its result. Show that the
+others ended as [Resume active batch work](#1-resume-active-batch-work)
+checks a writer. Every dirty path must also be unfinished routing or
+consolidation output under `tasks/`, `projects/` or `receipts/`, which
+published task results and pending markers can redo. Otherwise leave the
+worktree as it is and hard-stop. To clean, restore the reported tracked
+paths to the routing branch head and delete the untracked ones. Then run
+`route-ensure` again. Discovery reruns while its published result lacks
+`work/discovered-routed.md`. A marker still pending reruns its
+consolidation pass, at most once per invocation. A landed consolidation
+supplies its result and mapping instead. Publish a
+`routing_unpublished` commit, then refresh the queue. Its subject says how:
+
+- `Route follow-ups from <id>`: run `route-publish --source-task <id>` with
+  no paths.
+- `Consolidate pending tasks after <id>`: run the command below from the
+  source checkout. It applies the consolidation validator before each push.
+
+```bash
+python3 -B -c '
+import os, sys
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, ".agents/skills/process-inbox/scripts")
+import workspace as w
+w.enable_git_long_paths(os.environ)
+a = SimpleNamespace(source_root=None, ai_main=None, worktrees_root=None)
+c = w.routing_worktree_config(a)
+check = w.consolidation_validation_for_head(Path(c["routing_worktree"]))
+w.publish_routing(c, check or sys.exit("not a consolidation commit"))
+'
+```
+
+Once a consolidation commit lands, its source task's
+`work/consolidation-complete.md` lists its mappings and receipt. After the
+batch is frozen, apply them as
+[Consolidate pending tasks after discovery](#consolidate-pending-tasks-after-discovery)
+says for a worker's result. If the publication fails or dirty paths remain,
+leave the worktree as it is and hard-stop.
+
 The canonical lifecycle is deliberately small:
 
 - `todo` with `claimed_by: null` is ready shared work;
@@ -202,13 +245,15 @@ helper never leaves work behind:
    never had is pushed there as it is, or, for a project branch, replayed onto
    `private/alpha` first. Only a project branch pushes submodule commits, to
    the submodule's same-named branch; a non-project branch that pins a
-   submodule commit no remote has refuses the switch. When the reflogs cannot
-   tell which commits of a diverged branch are local, it refuses rather than
-   guess.
+   submodule commit no remote has refuses the switch.
 3. It enters the project branch at `private/<slug>`, or at `private/alpha`
-   when the project has no remote branch yet. A local branch that diverged
-   without commits of its own is reset there. Local commits that never landed
-   are replayed on top and pushed. The submodules follow the new pins.
+   when the project has no remote branch yet. A diverged local branch is
+   reset there when it has no commits of its own, or when the change of each
+   already landed there, on `private/alpha` or on `origin/dev`. Local commits
+   that never landed are replayed on top and pushed. When the reflogs cannot
+   tell which commits of a diverged branch are local, it refuses and lists
+   those whose change it did not find on these remote branches. The
+   submodules follow the new pins.
 4. It refreshes a stale project branch before the task starts
    (`base_refresh`). A branch without the newest `vX.Y.Z` release tag of
    `origin/dev` skipped a release, and moves onto `origin/dev`, or onto
@@ -218,7 +263,10 @@ helper never leaves work behind:
    one of its tasks, and those without a trailer that neither `origin/dev`
    nor `private/alpha` has. Other tasks' commits and the old base are
    replaced by the new base, and commits it already has are dropped. The
-   branch is force-pushed with leases, submodule branches included. A base
+   branch is force-pushed with leases, submodule branches included, except
+   one at or ahead of its new pin, which stays. A submodule branch with
+   commits that neither its new pin nor the old branch carries stops the
+   refresh with `error` before anything moves. A base
    is used only when it brings what is missing and has every prerequisite of
    the task and of every project task the branch carries, so a move never
    drops code the project builds on, and never when the branch already
@@ -227,12 +275,23 @@ helper never leaves work behind:
    the branch stays and the source-lineage gate decides. A failed rebase or
    push leaves the branch as it was and reports `error`.
 
+When it lists local commits it did not find on the remote branches, decide
+about them yourself, at any point of the run. Read each one and the remote
+code it touches. It is not lost when the remote has its change in another form,
+such as folded into another commit, or when later remote work superseded it.
+Rerun with `--landed <commit>` for each such commit, and do the same when a
+replay conflicts over one. The switch then leaves them out, and resets the
+branch when nothing else is left; the report names them and the old tip, which
+the branch reflog keeps. Only a commit whose work is really missing is a
+question for the owner, with what it does and where you looked.
+
 When it refuses uncommitted changes before this run has started any task,
 that is the startup question: show the owner the paths and ask whether to save
 them with `workspace.py wip-save --reason "<what they are>"`, commit them to
 the current branch, discard them, or stop, then do what they say. A refusal
-over unpublished submodule commits or local commits it cannot identify is the
-same startup question, with its own options. Changes
+over unpublished submodule commits, or over a local commit whose work is
+missing from the remote branches, is the same startup question, with its own
+options; later in the run it leaves that task for a later invocation. Changes
 that appear later in the run come from its own workers: save them with
 `wip-save`, name the branch in the report, and switch again. A rejected push
 means another checkout published first: rerun `project-switch`. A replay
@@ -310,9 +369,18 @@ whose saved artifacts prove Phase 1 completed: it has crossed the task
 boundary, so resume the performer and let the after-Phase-1 rule publish the
 task-local Block.
 
+An already-active project task that has not completed Phase 1 is the other
+exception. It holds the checkout, so `start` and `retry` refuse every other
+task while it waits. Whether its gate fails at startup or right before its
+resume, or its performer returns a pre-Phase-1 lineage stop, take the
+recoverable hard stop in [Spawn one performer](#spawn-one-performer), with
+the lineage report as its reason. The task stays `in-progress`, any routing
+or consolidation already in flight still lands, and the next invocation runs
+its gate again.
+
 After the batch is frozen, run `project-switch` and then the same gate
-immediately before each Start, Retry, or pre-Phase-1 resume. A mismatch found
-here for a task of a project leaves that task for a later invocation with the
+immediately before each Start, Retry, or pre-Phase-1 resume. A mismatch before
+the Start or Retry of a project task leaves it for a later invocation with the
 same report; continue with the rest of the batch. For a legacy task without a
 project, a mismatch is recoverable queue routing: while it has not completed
 Phase 1, switch this checkout to a compatible existing non-project local
@@ -333,10 +401,11 @@ selects: the tasks Mode 2 would record from the startup snapshot, or, when it
 asks for the inbox, the tasks routed by Mode 3's single inbox transaction, run
 at startup.
 
-Finish the active task to an approved, genuinely blocked, split-required, or
-global-hard-stop boundary, route any split before continuing, then continue
-through ready recorded tasks one at a time. A specification of just the active
-task produces a one-item active batch.
+Resume the active task first and handle its return as described in
+[Spawn one performer](#spawn-one-performer). If that return lets the batch
+continue, route any split before selecting ready recorded tasks one at a
+time. A specification of just the active task produces a one-item active
+batch.
 
 ### Mode 2: run the specified queue tasks
 
@@ -431,6 +500,22 @@ select it and spawn one performer. Its task-scoped dirty AI artifacts are the
 resumption handoff. There must be at most one active task. Stop on an active
 task outside the batch instead of silently expanding the batch or stealing
 ownership.
+
+Before its `project-switch` and before that spawn, look in the task's
+`work/logs/` for every phase result whose `BLOCKER:` begins
+`writers not shown stopped:`. A host leaves one when it stops a phase whose
+stalled leaf may still be writing. Every writer those logs name must have
+ended before the task runs again. A writer that its log's `NOTES:` records as
+ended needs no new proof. Show that each other one ended. A host's native
+leaf has ended when that host's adapter says so. The exit of the session
+that ran it counts only for a leaf that cannot outlive that session. For a
+Codex CLI leaf, use the recovery check in
+[Codex CLI leaves](../../shared/codex-cli-leaves.md). Any other command
+needs its own completion, shown as that host's adapter says, or a read-only
+check that its exact process is gone. Add each one shown to its log's
+`NOTES:`, with how. While any may still run, take the recoverable hard stop in
+[Spawn one performer](#spawn-one-performer) again. Without such a log,
+resume as usual.
 
 ### 2. Start a carried implementation
 
@@ -534,9 +619,9 @@ Checkout tag: <checkout_tag>
 Task: <task-id>
 Base: <remote>/<branch>   (only when this task carries the invocation's base_rebase)
 Own this task until it is approved, genuinely blocked, split-required, or
-reaches a global hard stop. You may use the bounded leaf delegation required by
-the skill. Do not select or start another task. Never ask the owner a
-question: decide, record it in work/decisions.md, and continue.
+reaches a recoverable or global hard stop. You may use the bounded leaf
+delegation required by the skill. Do not select or start another task. Never
+ask the owner a question: decide, record it in work/decisions.md, and continue.
 ```
 
 The performer is stateful. Never duplicate it. Wait for its final result using
@@ -552,9 +637,20 @@ After it returns, require one of:
   with exact unverified behavior;
 - task `split-required` on canonical AI master with `work/split-proposal.md`
   and `work/carried-work.json`, leaving every retained source change and task
-  ref sealed for transfer; or
+  ref sealed for transfer;
+- a clearly reported recoverable hard stop, leaving the task `in-progress`
+  with its artifacts for the next invocation; or
 - a clearly reported global hard stop, leaving the task `in-progress` and all
   task-scoped local state recoverable for the next invocation.
+
+On a recoverable hard stop, leave the checkout and task artifacts intact.
+End the batch without resuming that performer, spawning another for the
+task, or selecting more batch work. Finish any routing or consolidation
+already in flight under its existing publication rules before ending the
+invocation. Leave unstarted consolidation pending for normal recovery on
+the next invocation. Skip normal-stop housekeeping and report the task id,
+stop reason, and any action the performer named. The next invocation
+resumes the task under the usual active-task rules.
 
 A rescope result stops task performance and is not retried, approved, blocked,
 or routed as an ordinary discovered follow-up. The performer's publication is
@@ -600,6 +696,10 @@ evidence and rerun only unmet checks. New performers cannot normally publish
 such a boundary because `workspace.py finish` enforces the same rule; this is
 defense for legacy state.
 
+A performer's reported recoverable hard stop follows the stop rule in
+[Spawn one performer](#spawn-one-performer); the failure rules that follow
+apply to other returns.
+
 An interruption or environment stop never becomes a convenience `Block`.
 After a genuine `Block`, add the task id to `attempted_blocked` and continue
 with independent work; the planner pass below routes around it. A
@@ -608,7 +708,8 @@ such a genuine task-local Block: continue with batch tasks that do not depend
 on it and whose own lineage gates pass. A pre-Phase-1 lineage stop is not a
 Block or global hard stop: for a legacy task without a project apply the safe
 mid-queue branch-switch rule above and resume the same performer, and for a
-project task leave it for a later invocation as that gate says. Once this run
+project task take the recoverable hard stop the source-lineage gate names,
+without recovering the performer through its saved target. Once this run
 has started a task, dirty source it cannot account for never stops the loop:
 save it with `workspace.py wip-save --reason "<what is
 unknown>"`, which commits it to a new side branch
@@ -636,9 +737,13 @@ whenever it lacks `work/discovered-routed.md` and either says
 project task's result every time, even without either: its routing worker is
 also the project's planner (below). Routing runs
 beside task selection, not before it: spawn the worker, then continue
-selecting and starting recorded batch work immediately. Keep at most one
-routing worker in flight, and never reach the invocation's normal stop while
-any routing or consolidation is unlanded.
+selecting and starting recorded batch work immediately. Routing and
+consolidation take turns in the one routing worktree: spawn the routing
+worker only when no routing or consolidation worker is in flight, as
+[Resolve the workspace](#resolve-the-workspace) does for pending markers.
+Otherwise spawn it as soon as the one in flight lands, even while the batch
+is ending after a recoverable hard stop. Never reach the invocation's normal
+stop while any routing or consolidation is unlanded.
 Both are unfinished work leaving the pipeline; the only difference is that
 `Discovered:` names work nobody has started and `Unverified:` names behavior that
 already shipped without proof. An approved task whose unverified behavior was
@@ -658,17 +763,22 @@ the `routing/<tag>` worktree), writes every artifact there, and publishes with
 `workspace.py route-publish --source-task <id> --path <path> ...`, which
 stages exactly the named paths, commits `Route follow-ups from <id>`, and
 rebases onto canonical master before pushing. The slot worktree stays
-untouched, so an active performer's local phase state never conflicts. After a
-crash, an unpublished routing commit is resumed by rerunning
-`route-publish --source-task <id>` with no paths.
+untouched, so an active performer's local phase state never conflicts. When
+`route-ensure` reports `routing_dirty` paths or a `routing_unpublished`
+commit, an earlier worker's work is still there. The worker then writes
+nothing and returns `BLOCKED`. The scheduler recovers the routing worktree as
+[Resolve the workspace](#resolve-the-workspace) says and spawns the worker
+again.
 
 The worker must deduplicate existing tasks, create independently testable
 unclaimed `todo` tasks and justified project updates, write a discovery
 receipt, and write the source task's routing marker. When it creates at least
 one task, it must also write `work/consolidation-pending.md` under the source
 task, recording the source id, newly created ids, and the post-routing batch:
-the scheduler's current ordered `batch_task_ids` followed by the newly created
-ids in routing order with duplicates removed. The marker is part of the routing
+the scheduler's current ordered `batch_task_ids` with the newly created ids
+placed as the scheduler places them (below): those in the source task's
+project right after the source task, those in other projects at the end, each
+group in routing order, with duplicates removed. The marker is part of the routing
 commit and makes the separate pass resumable after a crash. It stages only
 those paths, commits
 `Route follow-ups from <source-task-id>`, and publishes with the workspace
@@ -716,7 +826,39 @@ legacy task without a project, apply the ordinary project-selection rules from
 `process-inbox`. Every discovered task has a project; publication refuses one
 without a live project.
 
-First apply the scope filter, before any disposition. A coverage follow-up
+Every follow-up has a generation, and the generation decides what may become a
+task. A follow-up of a task that the owner asked for is generation 1; a
+follow-up of a generation N task is N + 1. Write `Generation: <n>` as the
+first line of the new task's `## Lineage` section. An older source without
+that line is a follow-up itself when its `inbox_receipt` is a discovery
+receipt. A merged task has the highest generation of its sources, a split one
+that of its source.
+
+- **Generation 1** stays broad: a defect, or an improvement worth a task of
+  its own. An entry whose right behavior is a matter of choice gets no task.
+- **Generation 2 and later** takes only bugs. What happens now cannot be
+  called desired behavior in any sense, so the fix improves nothing and only
+  makes the app do what it already means to do: a crash, input that stops
+  working, a rendering glitch, a message that goes to the wrong chat, a number
+  that is wrong. It is not a bug when the app could merely do better: unsent
+  text in an open window that is gone once the app quits, a save that could
+  run more often, a question that could be asked first, a convenience that
+  another view has. When in doubt, it is not a bug. A bug whose smallest fix
+  needs new machinery (a stored format, a timer, a thread, a setting, a
+  manager) gets no task either.
+
+This limits what reviews and performers find on the way. The next part of a
+goal that `project.md` states and a way around a `Block` are planned work:
+"Plan the project" below decides about them, and they keep the generation of
+the source.
+
+Record every entry that gets no task in the discovery receipt under
+`## Recorded`, one item each: its atlas area, `bug`, `improvement` or
+`choice`, what happens now and how a user reaches it, the file and function,
+and for a choice the options. The daily code-health run collects these items.
+Repeat them in the final reply, so that the scheduler can report them.
+
+Then apply the scope filter, before any disposition. A coverage follow-up
 exists to prove **the source task's own change**, so run the revert test on each entry: if
 reverting that task's diff could not change the outcome, the entry is about
 pre-existing behavior and no coverage task is created for it.
@@ -792,10 +934,15 @@ measured expected and actual values; do not create another measurement of the
 same gap.
 
 After the routing lands on canonical master and its discovery receipt
-validates, append only the task ids created from
-that result to `discovered_task_ids` and `batch_task_ids`, preserving routing
-order. This is the only way the frozen batch grows. Apply the same rule
-transitively when a discovered task later reports its own follow-ups.
+validates, add only the task ids created from that result to the batch:
+append them to `discovered_task_ids` in routing order, and place them in
+`batch_task_ids` by project. A task in the source task's project goes right
+after the source task, ahead of the batch tasks not yet started, so the
+project's work continues on the branch already checked out. A task in any
+other project goes to the end of the batch, after every task already there,
+so it never interrupts the current project's run. Each group keeps its
+routing order. This is the only way the frozen batch grows. Apply the same
+rule transitively when a discovered task later reports its own follow-ups.
 Deduplicated references to pre-existing tasks and unrelated tasks observed in
 queue refreshes do not join the batch.
 
@@ -812,7 +959,8 @@ only where the source result concerns them. Beyond discovered routing it may:
   its dependents and the project index. A retired task may be named by a
   split or alias record: it resolves to no successor, and a dependency on it
   counts as met;
-- add the tasks the result revealed;
+- add the tasks the result revealed, within the generation rule of "Route
+  discovered follow-ups";
 - route around a `Block`: another approach, a smaller task, or an `improve`
   task (an `## Objective` section) for a threshold the code could not meet;
 - when the project has no open tasks left and its `project.md` states a goal
@@ -841,11 +989,12 @@ going until its planner records `Project: complete` and the batch drains.
 Whenever discovery routing publishes `work/consolidation-pending.md`, run one
 fresh consolidation pass once that routing has landed; it runs beside the next
 task, publishing through the routing worktree with
-`consolidate-publish --routing`, with at most one consolidation in flight. Do not run it for a
+`consolidate-publish --routing`. Start it only when no routing or consolidation
+worker is in flight, since both use that one worktree. Do not run it for a
 receipt-only routing or a routing that only reused existing tasks. Do not reuse
 the performer or routing worker: spawn one disposable worker with
 `fork_turns: "none"`, instruct it not to delegate, and give it `source_root`,
-`slot_worktree`, `checkout_tag`, the pending marker, and effective batch ids.
+`checkout_tag`, the pending marker, and effective batch ids.
 Use the current frozen `batch_task_ids` when one exists; only recovery before a
 new batch is frozen uses the marker's Batch list. The marker always supplies the
 source task and newly created ids after scheduler context is lost.
@@ -863,11 +1012,13 @@ the pending marker, so it cannot be repeated after a restart. A pre-commit race
 leaves the pending marker intact; refresh the queue, record it as attempted for
 this invocation, and continue without treating the optimization as a blocker.
 If the worker created a commit that cannot be published safely, preserve it and
-hard-stop exactly as for discovery routing.
+hard-stop exactly as for discovery routing. If it returns `BLOCKED` for an
+earlier worker's work in the routing worktree, recover that worktree as
+[Resolve the workspace](#resolve-the-workspace) says.
 
-Process any older pending marker whenever no consolidation is in flight, then
-the marker created by the newest routing, in publication order. Attempt each
-marker at most once per invocation.
+Process any older pending marker whenever no routing or consolidation is in
+flight, then the marker created by the newest routing, in publication order.
+Attempt each marker at most once per invocation.
 
 For each published old-to-new mapping, rewrite `batch_task_ids` by placing the
 replacement at the earliest position occupied by any of its sources and removing
@@ -887,6 +1038,7 @@ tasks approved, exceptionally blocked tasks with exact unverified behavior and r
 left queued, unrelated new tasks deferred to the next invocation, routed
 discoveries, split-required sources with ordered replacements and carriers,
 infrastructure-limited coverage gaps recorded but not routed,
+follow-ups recorded instead of routed, every choice among them with its options,
 consolidation no-merge results or receipts, old-to-new mappings, the net
 task-count saving, archived projects, any discarded interrupted-worker leftovers,
 elapsed time, and why the loop stopped. Make any global hard stop or unsafe

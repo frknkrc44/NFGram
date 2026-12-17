@@ -244,6 +244,44 @@ class GraphTests(unittest.TestCase):
         found = graph.layering()
         self.assertEqual([(v['from'], v['to']) for v in found], [('td_low', 'Telegram')])
 
+    def test_wrapper_links_use_platform_union(self):
+        src = 'Telegram/SourceFiles/'
+        self.repo.write({
+            'Telegram/CMakeLists.txt': CMAKE.replace(
+                'target_link_libraries(Telegram PRIVATE tdesktop::td_low)\n',
+                dedent('''
+                    add_library(td_mac_bar OBJECT)
+                    add_library(tdesktop::td_mac_bar ALIAS td_mac_bar)
+                    nice_target_sources(td_mac_bar ${src_loc}
+                    PRIVATE
+                        mac_bar/mac_bar.h
+                    )
+                    add_library(td_win_bar OBJECT)
+                    add_library(tdesktop::td_win_bar ALIAS td_win_bar)
+                    nice_target_sources(td_win_bar ${src_loc}
+                    PRIVATE
+                        win_bar/win_bar.h
+                    )
+                    nice_target_link_libraries(Telegram
+                    PRIVATE
+                        tdesktop::td_mac_bar
+                        tdesktop::td_win_bar
+                    )
+                ''')),
+            src + 'mac_bar/mac_bar.h': '#pragma once\n',
+            src + 'win_bar/win_bar.h': '#pragma once\n',
+            src + 'app/app.cpp': ('#include "mac_bar/mac_bar.h"\n'
+                                  '#include "win_bar/win_bar.h"\n' + APP),
+        })
+        _, _, graph = self.model_and_graph()
+        crossed = {v['to'] for v in graph.layering() if v['from'] == 'Telegram'}
+        with self.subTest('linked for macOS only'):
+            self.assertNotIn('td_mac_bar', crossed)
+        with self.subTest('linked for Windows only'):
+            self.assertNotIn('td_win_bar', crossed)
+        with self.subTest('not linked'):
+            self.assertIn('td_low', crossed)
+
     def test_reach_and_weight(self):
         tree, _, graph = self.model_and_graph()
         costs = graph.costs()
@@ -317,6 +355,9 @@ class CheckTests(unittest.TestCase):
     WITHOUT_DEFAULTS = ('Fn<void()> done', 'QSize size')
     TEST_APP = 'Telegram/SourceFiles/tests/test_app.cpp'
     APP_HEADER = 'Telegram/SourceFiles/app/app.h'
+    LOW_SOURCE = 'Telegram/SourceFiles/low/low.cpp'
+    LOW_CROSSING = (f'{LOW_SOURCE}:1: includes {APP_HEADER} of target Telegram, '
+                    'which td_low does not link')
 
     def setUp(self):
         self.repo = Repo(fixture())
@@ -325,6 +366,13 @@ class CheckTests(unittest.TestCase):
     def run_check(self, strict=False):
         tree = sources.from_worktree(self.repo.root)
         return review.check(tree, 'HEAD', False, strict)
+
+    def run_staged_check(self):
+        result = subprocess.run(
+            [sys.executable, health.__file__, '--repo', str(self.repo.root),
+             'check', '--staged'],
+            capture_output=True, text=True)
+        return result.returncode, result.stderr, result.stdout
 
     def test_clean_change(self):
         self.repo.write({'Telegram/SourceFiles/app/app.cpp': APP + '\n'})
@@ -335,6 +383,42 @@ class CheckTests(unittest.TestCase):
         errors, _ = self.run_check()
         self.assertEqual(len(errors), 1)
         self.assertIn('does not link', errors[0])
+
+    def test_staged_check_reads_cmake_from_index(self):
+        low = self.LOW_SOURCE
+        cmake = 'Telegram/CMakeLists.txt'
+        linked = CMAKE.replace('(td_low PUBLIC desktop-app::lib_base)',
+                               '(td_low PUBLIC desktop-app::lib_base Telegram)')
+        self.assertNotEqual(linked, CMAKE)
+        crossing = f'## Errors\n\n- {self.LOW_CROSSING}.\n\n'
+        self.repo.write({low: '#include "app/app.h"\n' + LOW})
+        self.repo.git('add', low)
+        self.repo.write({cmake: linked})
+        with self.subTest('link only in the working tree'):
+            self.assertEqual(self.run_staged_check(), (1, '', crossing))
+        self.repo.git('add', cmake)
+        self.repo.write({cmake: CMAKE})
+        with self.subTest('link staged'):
+            self.assertEqual(self.run_staged_check(), (0, '', 'Code health check: clean.\n'))
+        self.repo.git('reset', '-q', '--', cmake)
+        self.repo.write({'Telegram/cmake/td_low_links.cmake':
+                         'target_link_libraries(td_low PRIVATE Telegram)\n'})
+        with self.subTest('link in a file outside the index'):
+            self.assertEqual(self.run_staged_check(), (1, '', crossing))
+
+    def test_staged_check_counts_existing_crossings_from_index(self):
+        header = 'Telegram/SourceFiles/low/low.h'
+        include = '#include "app/app.h"\n'
+        self.repo.write({self.LOW_SOURCE: include + LOW})
+        self.repo.git('add', self.LOW_SOURCE)
+        self.repo.write({header: include + fixture()[header]})
+        with self.subTest('include only in the working tree'):
+            self.assertEqual(self.run_staged_check(),
+                             (1, '', f'## Errors\n\n- {self.LOW_CROSSING}.\n\n'))
+        self.repo.git('commit', '-qm', 'Existing crossing.', '--', header)
+        with self.subTest('include committed at the base'):
+            warning = f'{self.LOW_CROSSING} (1 such includes already exist).'
+            self.assertEqual(self.run_staged_check(), (0, '', f'## Warnings\n\n- {warning}\n\n'))
 
     def test_oversized_file_may_not_grow(self):
         big = 'Telegram/SourceFiles/app/app.cpp'
@@ -1215,6 +1299,36 @@ class StateTests(unittest.TestCase):
             code = handler(SimpleNamespace(**args))
         return code, output.getvalue()
 
+    def test_default_scan_refreshes_private_alpha_and_fails_if_fetch_fails(self):
+        upstream = Repo(fixture())
+        self.addCleanup(upstream.temp.cleanup)
+        upstream.git('switch', '-c', 'alpha')
+        self.repo.git('remote', 'add', 'private', str(upstream.root))
+        self.repo.git('fetch', 'private')
+        self.repo.git('branch', 'private/alpha', 'HEAD')
+        upstream.git('commit', '--allow-empty', '-m', 'Advance alpha.')
+        tip = upstream.git('rev-parse', 'HEAD').strip()
+        cmd = [sys.executable, health.__file__, '--repo', str(self.repo.root),
+               'scan', '--queue', str(self.queue), '--state', str(self.state)]
+        result = json.loads(subprocess.check_output(cmd, text=True))
+        self.assertEqual((result['ref'], result['commit']), ('private/alpha', tip))
+        self.assertEqual(self.repo.git('rev-parse', 'HEAD').strip(), self.commit)
+        ledger = self.state / 'ledger.json'
+        recorded = ledger.read_bytes()
+        upstream.git('branch', '-m', 'retired')
+        failed = subprocess.run(cmd + ['--force'], capture_output=True)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(ledger.read_bytes(), recorded)
+
+    def test_published_commit_recovery_uses_the_recorded_branch(self):
+        upstream = Repo(fixture())
+        self.addCleanup(upstream.temp.cleanup)
+        upstream.git('commit', '--allow-empty', '-m', 'Historical scan.')
+        commit = upstream.git('rev-parse', 'HEAD').strip()
+        self.repo.git('remote', 'add', 'origin', str(upstream.root))
+        health.ensure_commit(self.repo.root, {'ref': 'origin/dev', 'commit': commit})
+        self.assertEqual(self.repo.git('rev-parse', 'origin/dev').strip(), commit)
+
     def test_recorded_scan_writes_state_once_a_day(self):
         _, output = self.run_health(health.command_scan, state=str(self.state))
         self.assertEqual(json.loads(output)['ledger'], str(self.state / 'ledger.json'))
@@ -1232,6 +1346,7 @@ class StateTests(unittest.TestCase):
         self.run_health(health.command_scan, state=str(self.state), force=True)
         history = (self.state / 'history.jsonl').read_text(encoding='utf-8')
         self.assertEqual(len(history.splitlines()), 2)
+        self.assertEqual(json.loads(history.splitlines()[0])['ref'], 'HEAD')
 
     def test_working_tree_scan_leaves_the_ledger_alone(self):
         _, output = self.run_health(health.command_scan, ref=None)

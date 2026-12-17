@@ -60,7 +60,7 @@ void PeerListWidget::visibleTopBottomUpdated(int visibleTop, int visibleBottom) 
 	}
 }
 
-void PeerListWidget::paintContents(Painter &p) {
+void PeerListWidget::paintContents(QPainter &p) {
 	auto left = getListLeft();
 	auto top = getListTop();
 
@@ -78,7 +78,7 @@ void PeerListWidget::paintContents(Painter &p) {
 	}
 }
 
-void PeerListWidget::paintItem(Painter &p, int x, int y, Item *item, bool selected, bool selectedKick) {
+void PeerListWidget::paintItem(QPainter &p, int x, int y, Item *item, bool selected, bool selectedKick) {
 	if (_updateItemCallback) {
 		_updateItemCallback(item);
 	}
@@ -129,7 +129,7 @@ void PeerListWidget::paintItem(Painter &p, int x, int y, Item *item, bool select
 	p.drawTextLeft(x + _st.statusPosition.x(), y + _st.statusPosition.y(), width(), item->statusText);
 }
 
-void PeerListWidget::paintItemRect(Painter &p, int x, int y, int w, int h) const {
+void PeerListWidget::paintItemRect(QPainter &p, int x, int y, int w, int h) const {
 	p.fillRect(style::rtlrect(x, y, w, h, width()), _st.button.textBgOver);
 }
 

@@ -13,13 +13,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "data/data_user.h"
 #include "history/history.h"
 #include "lang/lang_instance.h" // Instance::supportChoosingStickerReplacement
-#include "lang/lang_keys.h"
 #include "main/main_session.h"
-#include "ui/effects/animations.h"
 #include "ui/text/text_options.h"
-#include "ui/painter.h"
 
 #include "styles/style_dialogs.h"
+
+#include <QtGui/QPainter>
 
 namespace HistoryView {
 namespace {
@@ -142,7 +141,7 @@ bool SendActionPainter::updateNeedsAnimating(
 }
 
 bool SendActionPainter::paint(
-		Painter &p,
+		QPainter &p,
 		int x,
 		int y,
 		int availableWidth,

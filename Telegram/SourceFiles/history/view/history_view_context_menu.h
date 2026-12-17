@@ -59,6 +59,13 @@ base::unique_qptr<Ui::PopupMenu> FillContextMenu(
 	not_null<ListWidget*> list,
 	const ContextMenuRequest &request);
 
+void PopupAtHighlightedMessage(
+	not_null<Ui::PopupMenu*> menu,
+	not_null<QWidget*> list,
+	QRect messageBounds,
+	bool rightAligned,
+	std::optional<int> reactionTop = std::nullopt);
+
 void InsertPollHiddenResultsLabel(not_null<Ui::PopupMenu*> menu);
 void InsertPollVoteRestrictionsLabel(
 	not_null<Ui::PopupMenu*> menu,
@@ -69,7 +76,8 @@ void AddPostLinkAction(
 	not_null<Ui::PopupMenu*> menu,
 	not_null<Window::SessionController*> controller,
 	not_null<HistoryItem*> item,
-	Context context);
+	Context context,
+	Fn<void()> copied = nullptr);
 
 void CopyPostLink(
 	not_null<Window::SessionController*> controller,
@@ -113,6 +121,11 @@ void AddPollActions(
 	not_null<Window::SessionController*> controller,
 	bool skipRetractVote = false,
 	bool skipViewStats = false);
+void AddContactActions(
+	not_null<Ui::PopupMenu*> menu,
+	not_null<HistoryItem*> item,
+	not_null<Window::SessionController*> controller,
+	bool canShare = false);
 void AddGiftMessageAction(
 	not_null<Ui::PopupMenu*> menu,
 	not_null<HistoryItem*> item,
