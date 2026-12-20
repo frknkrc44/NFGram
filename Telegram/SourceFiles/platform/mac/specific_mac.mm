@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/mac/base_utilities_mac.h"
 #include "base/platform/base_platform_info.h"
 #include "platform/mac/wallet_protection_mac.h"
+#include "ui/platform/ui_platform_utility.h"
 
 #include <QtCore/QDirIterator>
 #include <QtGui/QDesktopServices>
@@ -36,12 +37,14 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <sys/xattr.h>
 #include <unistd.h>
 
+#include <Carbon/Carbon.h>
 #include <Cocoa/Cocoa.h>
 #include <CoreFoundation/CFURL.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hidsystem/ev_keymap.h>
 #include <mach-o/dyld.h>
 #include <AVFoundation/AVFoundation.h>
+#include <QuartzCore/QuartzCore.h>
 
 namespace {
 
@@ -415,6 +418,7 @@ void RequestPermission(PermissionType type, Fn<void(PermissionStatus)> resultCal
 					resultCallback(granted ? PermissionStatus::Granted : PermissionStatus::Denied);
 				});
 			}];
+			return;
 		}
 		break;
 	}
@@ -527,10 +531,28 @@ void SetWindowScreenshotProtection(not_null<QWidget*> window, bool enabled) {
 	// Do not read sharingType back to check this: once it has been set to
 	// NSWindowSharingNone the getter keeps returning that on macOS 26 even
 	// after the window is capturable again. The assignment itself works in
-	// both directions and takes effect immediately.
+	// both directions.
 	nsWindow.sharingType = enabled
 		? NSWindowSharingNone
 		: NSWindowSharingReadOnly;
+}
+
+void FlushWindowScreenshotProtection() {
+	[CATransaction flush];
+}
+
+void AttachChildWindow(not_null<QWidget*> child, not_null<QWidget*> owner) {
+	const auto childView = reinterpret_cast<NSView*>(child->internalWinId());
+	const auto ownerView = reinterpret_cast<NSView*>(owner->internalWinId());
+	NSWindow *childWindow = [childView window];
+	NSWindow *ownerWindow = [ownerView window];
+	if (!childWindow || !ownerWindow) {
+		return;
+	}
+	Ui::Platform::KeepOnCurrentSpace(child);
+	if ([childWindow parentWindow] != ownerWindow) {
+		[ownerWindow addChildWindow:childWindow ordered:NSWindowAbove];
+	}
 }
 
 void LaunchMaps(const Data::LocationPoint &point, Fn<void()> fail) {
@@ -558,6 +580,63 @@ QString LocalizedCurrencyName(
 			Q2NSString(currency)];
 		return name ? NS2QString(name) : QString();
 	}
+}
+
+CoreCounts CountCores() {
+	const auto read = [](const char *name) {
+		auto value = int32();
+		auto length = sizeof(value);
+		return (!sysctlbyname(name, &value, &length, nullptr, 0)
+			&& length == sizeof(value))
+			? std::max(int(value), 0)
+			: 0;
+	};
+	const auto physical = read("hw.physicalcpu");
+	if (const auto result = read("hw.perflevel0.physicalcpu")) {
+		return { .physical = physical, .performance = result };
+	}
+#ifdef Q_PROCESSOR_ARM
+	return { .physical = physical };
+#else // Q_PROCESSOR_ARM
+	return {
+		.physical = physical,
+		.performance = read("sysctl.proc_translated") ? 0 : physical,
+	};
+#endif // !Q_PROCESSOR_ARM
+}
+
+std::vector<QString> KeyboardLanguages() {
+	auto result = std::vector<QString>();
+	const auto add = [&](TISInputSourceRef source) {
+		NSArray *languages = (NSArray*)TISGetInputSourceProperty(
+			source,
+			kTISPropertyInputSourceLanguages);
+		NSString *language = languages.firstObject;
+		if (language.length) {
+			result.push_back(NS2QString(language));
+		}
+	};
+	@autoreleasepool {
+		if (const auto current = TISCopyCurrentKeyboardInputSource()) {
+			const auto currentGuard = gsl::finally([&] {
+				CFRelease(current);
+			});
+			add(current);
+		}
+		NSDictionary *filter = @{
+			(NSString*)kTISPropertyInputSourceCategory:
+				(NSString*)kTISCategoryKeyboardInputSource,
+			(NSString*)kTISPropertyInputSourceIsSelectCapable:
+				(id)kCFBooleanTrue,
+		};
+		NSArray *list = [(NSArray*)TISCreateInputSourceList(
+			(CFDictionaryRef)filter,
+			false) autorelease];
+		for (NSObject *source in list) {
+			add((TISInputSourceRef)source);
+		}
+	}
+	return result;
 }
 
 } // namespace Platform

@@ -17,16 +17,8 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "base/platform/win/base_windows_safe_library.h"
 #include "base/platform/win/base_windows_shlobj_h.h"
 #include "base/platform/win/base_windows_winrt.h"
-#include "base/call_delayed.h"
 #include "core/version.h"
-#include "ui/boxes/confirm_box.h"
-#include "lang/lang_keys.h"
-#include "mainwindow.h"
-#include "mainwidget.h"
 #include "history/history_location_manager.h"
-#include "storage/localstorage.h"
-#include "core/application.h"
-#include "window/window_controller.h"
 #include "core/crash_reports.h"
 #include "core/version.h"
 
@@ -35,7 +27,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <QtGui/QDesktopServices>
 #include <QtGui/QWindow>
 
-#include <Shobjidl.h>
 #include <ShObjIdl_core.h>
 #include <shellapi.h>
 
@@ -44,19 +35,12 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include <openssl/err.h>
 
 #include <dbghelp.h>
-#include <Shlwapi.h>
 #include <Strsafe.h>
-#include <Windowsx.h>
-#include <WtsApi32.h>
 
-#include <SDKDDKVer.h>
 
 #include <sal.h>
-#include <Psapi.h>
 #include <strsafe.h>
-#include <ObjBase.h>
 #include <propvarutil.h>
-#include <functiondiscoverykeys.h>
 #include <intsafe.h>
 #include <guiddef.h>
 #include <locale.h>
@@ -754,6 +738,67 @@ QString LocalizedCurrencyName(
 		: QString(reinterpret_cast<const QChar*>(name), length);
 }
 
+CoreCounts CountCores() {
+	using Info = SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX;
+	auto size = DWORD();
+	if (GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &size)
+		|| GetLastError() != ERROR_INSUFFICIENT_BUFFER) {
+		return {};
+	}
+	auto buffer = std::vector<std::byte>(size);
+	if (!GetLogicalProcessorInformationEx(
+			RelationProcessorCore,
+			reinterpret_cast<Info*>(buffer.data()),
+			&size)) {
+		return {};
+	}
+	auto fastest = -1;
+	auto result = CoreCounts();
+	for (auto offset = DWORD(); offset < size;) {
+		const auto info = reinterpret_cast<const Info*>(
+			buffer.data() + offset);
+		if (!info->Size || info->Size > size - offset) {
+			break;
+		} else if (info->Relationship == RelationProcessorCore) {
+			const auto efficiency = int(info->Processor.EfficiencyClass);
+			++result.physical;
+			if (efficiency > fastest) {
+				fastest = efficiency;
+				result.performance = 1;
+			} else if (efficiency == fastest) {
+				++result.performance;
+			}
+		}
+		offset += info->Size;
+	}
+	return result;
+}
+
+std::vector<QString> KeyboardLanguages() {
+	auto result = std::vector<QString>();
+	const auto add = [&](HKL layout) {
+		WCHAR name[LOCALE_NAME_MAX_LENGTH] = { 0 };
+		const auto length = LCIDToLocaleName(
+			MAKELCID(LOWORD(layout), SORT_DEFAULT),
+			name,
+			LOCALE_NAME_MAX_LENGTH,
+			0);
+		if (length > 1) {
+			result.push_back(QString::fromWCharArray(name, length - 1));
+		}
+	};
+	add(GetKeyboardLayout(0));
+	const auto count = GetKeyboardLayoutList(0, nullptr);
+	if (count > 0) {
+		auto list = std::vector<HKL>(count);
+		list.resize(GetKeyboardLayoutList(count, list.data()));
+		for (const auto layout : list) {
+			add(layout);
+		}
+	}
+	return result;
+}
+
 void LaunchMaps(const Data::LocationPoint &point, Fn<void()> fail) {
 	const auto aar = base::WinRT::TryCreateInstance<
 		IApplicationAssociationRegistration
@@ -796,7 +841,7 @@ void psSendToMenu(bool send, bool silent) {
 		"You can disable send to menu item in Telegram settings.");
 }
 
-// Stub while we still support Windows 7.
+// Stubs while we still support Windows 7.
 extern "C" {
 
 STDAPI GetDpiForMonitor(
@@ -806,6 +851,14 @@ STDAPI GetDpiForMonitor(
 		_Out_ UINT *dpiY) {
 	return Dlls::GetDpiForMonitor
 		? Dlls::GetDpiForMonitor(hmonitor, dpiType, dpiX, dpiY)
+		: E_FAIL;
+}
+
+STDAPI GetScaleFactorForMonitor(
+		_In_ HMONITOR hMon,
+		_Out_ DEVICE_SCALE_FACTOR *pScale) {
+	return Dlls::GetScaleFactorForMonitor
+		? Dlls::GetScaleFactorForMonitor(hMon, pScale)
 		: E_FAIL;
 }
 

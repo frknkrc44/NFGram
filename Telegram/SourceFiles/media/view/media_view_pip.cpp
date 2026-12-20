@@ -20,19 +20,17 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "media/audio/media_audio.h"
 #include "media/streaming/media_streaming_document.h"
 #include "media/streaming/media_streaming_player.h"
-#include "media/streaming/media_streaming_utility.h"
 #include "media/view/media_view_pip_opengl.h"
 #include "media/view/media_view_pip_raster.h"
 #include "media/view/media_view_pip_rhi.h"
 #include "media/view/media_view_playback_progress.h"
+#include "platform/platform_specific.h"
 #include "ui/gl/gl_detection.h"
 #include "ui/gl/gl_surface.h"
 #include "ui/platform/ui_platform_utility.h"
 #include "ui/platform/ui_platform_window_title.h"
 #include "ui/text/format_values.h"
-#include "ui/widgets/buttons.h"
 #include "ui/widgets/shadow.h"
-#include "ui/wrap/fade_wrap.h"
 #include "ui/painter.h"
 #include "ui/ui_utility.h"
 #include "window/window_controller.h"
@@ -917,6 +915,7 @@ Pip::Pip(
 	HistoryItem *context,
 	VideoQuality quality,
 	std::shared_ptr<Streaming::Document> shared,
+	bool screenshotProtected,
 	FnMut<void()> closeAndContinue,
 	FnMut<void()> destroy)
 : _delegate(delegate)
@@ -942,7 +941,7 @@ Pip::Pip(
 	: Core::Settings::kDefaultVolume)
 , _closeAndContinue(std::move(closeAndContinue))
 , _destroy(std::move(destroy)) {
-	setupPanel();
+	setupPanel(screenshotProtected);
 	setupButtons();
 	setupStreaming();
 
@@ -967,8 +966,14 @@ std::shared_ptr<Streaming::Document> Pip::shared() const {
 	return _instance->shared();
 }
 
-void Pip::setupPanel() {
+void Pip::setupPanel(bool screenshotProtected) {
 	_panel.init();
+	if (screenshotProtected) {
+		_panel.rp()->winIdValue(
+		) | rpl::on_next([=](WId) {
+			Platform::SetWindowScreenshotProtection(_panel.widget(), true);
+		}, _panel.rp()->lifetime());
+	}
 	const auto size = [&] {
 		if (!_instance->info().video.size.isEmpty()) {
 			return _instance->info().video.size;
@@ -1552,7 +1557,7 @@ void Pip::paintProgressBar(
 		int radius,
 		float64 active) const {
 	const auto done = int(base::SafeRound(rect.width() * progress));
-	PainterHighQualityEnabler hq(p);
+	auto hq = PainterHighQualityEnabler(p);
 	p.setPen(Qt::NoPen);
 	if (done > 0) {
 		p.setBrush(anim::brush(
@@ -1840,7 +1845,7 @@ void Pip::paintRadialLoadingContent(
 	p.setPen(Qt::NoPen);
 	p.setBrush(st::radialBg);
 	{
-		PainterHighQualityEnabler hq(p);
+		auto hq = PainterHighQualityEnabler(p);
 		p.drawEllipse(inner);
 	}
 	p.setOpacity(1.);

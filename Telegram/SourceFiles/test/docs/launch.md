@@ -68,6 +68,25 @@ throttled-timer behaviour) launches with
 rejected and the hold is kept. Off macOS nothing reads
 `TDESKTOP_TEST_APP_NAP` and nothing is held.
 
+Privacy permissions under `--activate`. On macOS `test-run --activate` starts
+the client as a direct child process of `test-run`. macOS then checks privacy
+(TCC) permissions, such as the microphone, against the app that started
+`test-run` (the terminal app, or the app that runs the agent), not against
+the Telegram Debug bundle. macOS calls that app the client's "responsible
+process". So the client reads, requests and uses that app's permission. The
+default background launch (`open -g` through LaunchServices) makes Telegram
+its own responsible process, so the client gets Telegram's own permission. A
+run whose result depends on Telegram's own privacy permission, such as the
+microphone, must use the default launch (the report reads
+`launch_method: "background"`). Run 1 of
+`2026/12/02/keep-a-muted-voice-chat-join-from-freezing-while-the-microphone-permission-is-undecided`
+(`work/test.md`) used `--activate`. There `tccd` named the app that ran the
+agent as the responsible process, and `coreaudiod` quietly refused a
+microphone open ("Client is not granted access to the input device.")
+instead of waiting on Telegram's undecided permission. A permission request
+got the client killed (SIGABRT), because that app has no microphone usage
+description.
+
 Read [input targeting](helpers/test_widgets.md#input-helpers) for the actual
 event route, [window exposure](helpers/test_window_exposure.md) for painting
 and [console state](helpers/test_console_lock.md) when diagnosing a refusal.
@@ -229,10 +248,13 @@ defines `TDESKTOP_RELEASE_TEST_HARNESS` for the whole Telegram target in
 Release only, so Debug, MinSizeRel and RelWithDebInfo stay unchanged.
 Configuring it ON together with `DESKTOP_APP_ENABLE_LTO`, the official release
 builds' setting, fails; such a binary is never shipped. Switch it by
-reconfiguring the existing tree, and back OFF when done:
+reconfiguring the existing tree, and back OFF when done, each time after the
+build-reservation wait that `AGENTS.md` "### Build Commands" describes:
 
 ```
+python <source>\.agents\skills\process-inbox\scripts\workspace.py build-wait
 C:\Telegram\ThirdParty\CMake\bin\cmake.exe -S <source> -B <source>\out -DTDESKTOP_RELEASE_TEST_HARNESS=ON
+python <source>\.agents\skills\process-inbox\scripts\workspace.py build-wait
 C:\Telegram\ThirdParty\CMake\bin\cmake.exe -S <source> -B <source>\out -DTDESKTOP_RELEASE_TEST_HARNESS=OFF
 ```
 

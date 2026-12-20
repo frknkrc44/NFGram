@@ -86,6 +86,7 @@ enum class Command {
 
 	MediaViewerFullscreen,
 
+	ShowHighlightedMessageMenu,
 	ShowChatMenu,
 	ShowChatPreview,
 
@@ -145,6 +146,7 @@ void Start();
 void Finish();
 
 void Listen(not_null<QWidget*> widget);
+void SetHighlightedMenuShortcut(not_null<QWidget*> widget, bool enabled);
 
 bool Launch(Command command);
 bool HandleEvent(not_null<QObject*> object, not_null<QShortcutEvent*> event);

@@ -28,8 +28,10 @@ class SessionShow;
 } // namespace Main
 
 namespace Ui {
+struct FeatureListEntry;
 class FlatLabel;
 class GenericBox;
+class RoundButton;
 class RpWidget;
 class SeparatePanel;
 class Show;
@@ -108,7 +110,6 @@ struct WalletCardArgs {
 
 struct TransferCardArgs {
 	int64 totalNano = 0;
-	std::optional<int64> netNano; // replaces the shown -totalNano when set
 	QString destination;
 	int recipients = 0;
 	Fn<void()> info;
@@ -181,6 +182,34 @@ void AddAddressPlate(
 
 [[nodiscard]] not_null<Ui::TableLayout*> AddDetailsTableFrame(
 	not_null<Ui::VerticalLayout*> container);
+
+void AddWalletLottie(
+	not_null<Ui::GenericBox*> box,
+	const style::margins &margin = style::margins(),
+	Ui::VerticalLayout *container = nullptr);
+
+void AddDetailsAmountHeader(
+	not_null<Ui::VerticalLayout*> layout,
+	const TransferItem &item,
+	int topSkip,
+	int bottomSkip,
+	rpl::producer<FiatRate> rate = nullptr,
+	const QString &unit = QString());
+
+void AddWalletFeaturesBody(
+	not_null<Ui::GenericBox*> box,
+	rpl::producer<QString> title,
+	rpl::producer<QString> subtitle,
+	const std::vector<Ui::FeatureListEntry> &features,
+	rpl::producer<QString> button,
+	Fn<void()> pressed = nullptr);
+
+void AddBusyFooterSpinner(
+	not_null<Ui::RoundButton*> button,
+	rpl::producer<bool> shown);
+void SetButtonDisabledLook(
+	not_null<Ui::RoundButton*> button,
+	bool disabled);
 
 void FillMenu(
 	std::shared_ptr<Main::SessionShow> show,

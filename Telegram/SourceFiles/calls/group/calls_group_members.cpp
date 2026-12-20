@@ -32,13 +32,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "main/main_session.h"
 #include "settings/settings_common.h"
 #include "ui/effects/cross_line.h"
-#include "ui/effects/ripple_animation.h"
 #include "ui/widgets/buttons.h"
 #include "ui/widgets/popup_menu.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/painter.h"
 #include "ui/power_saving.h"
-#include "webrtc/webrtc_video_track.h"
 #include "window/window_controller.h" // Controller::sessionController.
 #include "window/window_session_controller.h"
 
@@ -1550,7 +1548,7 @@ base::unique_qptr<Ui::PopupMenu> Members::Controller::createRowContextMenu(
 				removeFromVoiceChat));
 		}
 	}
-	if (result->actions().size() < (addCover ? 2 : 1)) {
+	if (result->items().size() < (addCover ? 2 : 1)) {
 		return nullptr;
 	}
 	return result;
@@ -1648,7 +1646,7 @@ void Members::Controller::addMuteActionsToContextMenu(
 			}
 		}, volumeItem->lifetime());
 
-		if (menu->actions().size() > 1) { // First - cover.
+		if (menu->items().size() > 1) { // First - cover.
 			menu->addSeparator();
 		}
 
@@ -1661,7 +1659,7 @@ void Members::Controller::addMuteActionsToContextMenu(
 		}
 	};
 
-	const auto muteAction = [&]() -> QAction* {
+	const auto muteAction = [&]() -> Ui::Menu::ItemBase* {
 		if (muteState == Row::State::Invited
 			|| muteState == Row::State::Calling
 			|| muteState == Row::State::WithAccess
@@ -2130,7 +2128,7 @@ void Members::setupFakeRoundCorners() {
 		image->fill(st::groupCallBg->c);
 		{
 			QPainter p(image.get());
-			PainterHighQualityEnabler hq(p);
+			auto hq = PainterHighQualityEnabler(p);
 			p.setCompositionMode(QPainter::CompositionMode_Source);
 			p.setPen(Qt::NoPen);
 			p.setBrush(Qt::transparent);

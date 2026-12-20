@@ -16,11 +16,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "dialogs/ui/dialogs_stories_content.h"
 #include "history/history.h"
 #include "info/profile/tabs/info_profile_tabs_host.h"
+#include "info/profile/info_profile_bot_widget_page.h"
 #include "info/profile/info_profile_inner_widget.h"
 #include "info/profile/info_profile_members.h"
 #include "info/settings/info_settings_widget.h"
 #include "info/info_controller.h"
-#include "lang/lang_keys.h"
 #include "ui/widgets/scroll_area.h"
 #include "ui/ui_utility.h"
 
@@ -81,8 +81,33 @@ object_ptr<ContentWidget> Memento::createWidget(
 		QWidget *parent,
 		not_null<Controller*> controller,
 		const QRect &geometry) {
-	auto result = object_ptr<Widget>(parent, controller, _origin);
-	result->setInternalState(geometry, this);
+	const auto plain = !topic()
+		&& !sublist()
+		&& !savedMessages()
+		&& !_nativeProfile;
+	const auto user = plain ? peer()->asUser() : nullptr;
+	const auto bot = user ? user->asBot() : nullptr;
+	if (bot && !inPlaceRefresh()) {
+		bot->updateFullForced();
+	}
+	const auto page = bot ? LookupBotWidgetPage(bot) : std::nullopt;
+	auto result = object_ptr<ContentWidget>(nullptr);
+	if (page) {
+		auto widget = object_ptr<BotWidgetPage>(parent, controller, *page);
+		widget->setInternalState(geometry, this);
+		result = std::move(widget);
+	} else {
+		auto widget = object_ptr<Widget>(parent, controller, _origin);
+		widget->setInternalState(geometry, this);
+		result = std::move(widget);
+	}
+	if (user) {
+		WatchBotWidgetChanges(
+			result.data(),
+			controller,
+			user,
+			page ? &*page : nullptr);
+	}
 	return result;
 }
 
@@ -102,6 +127,14 @@ std::unique_ptr<TabsState> Memento::tabsState() {
 	return std::move(_tabsState);
 }
 
+void Memento::setNativeProfile(bool native) {
+	_nativeProfile = native;
+}
+
+bool Memento::nativeProfile() const {
+	return _nativeProfile;
+}
+
 Memento::~Memento() = default;
 
 Widget::Widget(
@@ -109,24 +142,15 @@ Widget::Widget(
 	not_null<Controller*> controller,
 	Origin origin)
 : ContentWidget(parent, controller)
-, _inner(UseClassicProfileScroll()
-	? setupFlexibleInnerWidget(
-		object_ptr<InnerWidget>(this, controller, origin),
-		_flexibleScroll)
-	: setInnerWidget(
-		object_ptr<InnerWidget>(this, controller, origin)))
+, _inner(setInnerWidget(object_ptr<InnerWidget>(this, controller, origin)))
 , _pinnedToTop(_inner->createPinnedToTop(this))
 , _pinnedToBottom(_inner->createPinnedToBottom(this)) {
 	controller->setSearchEnabledByContent(false);
 
-	const auto classic = UseClassicProfileScroll();
 	const auto tabs = (_inner->tabsHost() != nullptr);
 	const auto flexible = _pinnedToTop
 		&& _pinnedToTop->minimumHeight()
 		&& _inner->hasFlexibleTopBar();
-	if (classic) {
-		_inner->move(0, 0);
-	}
 
 	_inner->scrollToRequests(
 	) | rpl::on_next([this](Ui::ScrollToRequest request) {
@@ -150,7 +174,7 @@ Widget::Widget(
 		return swipeTabsFinishData(data);
 	});
 
-	if (!classic && flexible) {
+	if (flexible) {
 		setupFlexibleRegularScroll(_inner, _pinnedToTop.get(), tabs);
 	} else if (_pinnedToTop) {
 		_inner->widthValue(
@@ -163,21 +187,6 @@ Widget::Widget(
 		) | rpl::on_next([=](int h) {
 			setScrollTopSkip(h);
 		}, _pinnedToTop->lifetime());
-	}
-
-	if (classic && flexible) {
-		_flexibleScrollHelper = std::make_unique<FlexibleScrollHelper>(
-			scroll(),
-			_inner,
-			_pinnedToTop.get(),
-			[=](QMargins margins) {
-				ContentWidget::setPaintPadding(std::move(margins));
-			},
-			[=](rpl::producer<not_null<QEvent*>> &&events) {
-				ContentWidget::setViewport(std::move(events));
-			},
-			_flexibleScroll,
-			tabs);
 	}
 
 	if (_pinnedToBottom) {
@@ -241,6 +250,8 @@ void Widget::setupTabsStripFloat() {
 				ContentWidget::setViewport(_tabsStripFloat->events(
 				) | rpl::filter([](not_null<QEvent*> e) {
 					return (e->type() == QEvent::Wheel);
+				}) | rpl::before_next([=](not_null<QEvent*> e) {
+					QCoreApplication::sendEvent(scroll()->widget(), e);
 				}));
 			}
 			strip->setParent(_tabsStripFloat.get());
@@ -290,7 +301,11 @@ auto Widget::swipeTabsFinishData(Ui::Controls::SwipeHandlerInitData data)
 	}
 	const auto shift = Ui::MapFrom(_inner, host, QPoint());
 	const auto body = host->bodyGeometry().translated(shift);
-	if (!body.contains(data.cursorPosition)) {
+	const auto overStuckTabs = _tabsStripFloat
+		&& !_tabsStripFloat->isHidden()
+		&& _tabsStripFloat->geometry().contains(
+			_inner->mapTo(this, data.cursorPosition));
+	if (!body.contains(data.cursorPosition) && !overStuckTabs) {
 		return {};
 	}
 	const auto toNextTab = (data.direction == Qt::LeftToRight);
@@ -345,8 +360,9 @@ bool Widget::showInternal(not_null<ContentMemento*> memento) {
 		return false;
 	}
 	if (auto profileMemento = dynamic_cast<Memento*>(memento.get())) {
-		if (profileMemento->savedMessages()
-			!= controller()->key().savedMessages()) {
+		if ((profileMemento->savedMessages()
+				!= controller()->key().savedMessages())
+			|| (profileMemento->nativeProfile() != _nativeProfile)) {
 			// The Saved Messages page and the self profile page
 			// are built differently, so a new content is required.
 			return false;
@@ -360,6 +376,7 @@ bool Widget::showInternal(not_null<ContentMemento*> memento) {
 void Widget::setInternalState(
 		const QRect &geometry,
 		not_null<Memento*> memento) {
+	_nativeProfile = memento->nativeProfile();
 	setGeometry(geometry);
 	Ui::SendPendingMoveResizeEvents(this);
 	restoreState(memento);
@@ -370,6 +387,7 @@ std::shared_ptr<ContentMemento> Widget::doCreateMemento() {
 	auto result = savedMessages
 		? std::make_shared<Memento>(savedMessages)
 		: std::make_shared<Memento>(controller());
+	result->setNativeProfile(_nativeProfile);
 	saveState(result.get());
 	return result;
 }

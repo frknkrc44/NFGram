@@ -15,9 +15,10 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "chat_helpers/compose/compose_features.h"
 #include "chat_helpers/field_characters_count_manager.h"
 #include "chat_helpers/rich_paste_toast.h"
+#include "data/data_drafts.h"
 #include "dialogs/dialogs_key.h"
 #include "history/view/controls/compose_controls_common.h"
-#include "history/view/controls/history_view_bot_menu_button.h"
+#include "history/view/controls/history_view_compose_draft_writer.h"
 #include "ui/effects/animations.h"
 #include "ui/widgets/fields/input_field.h"
 #include "ui/round_rect.h"
@@ -26,6 +27,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 class History;
 class DocumentData;
 class SendFilesBox;
+struct SendFilesComposerReply;
 struct InlineBotQuery;
 
 namespace style {
@@ -47,9 +49,9 @@ class FieldAutocomplete;
 } // namespace ChatHelpers
 
 namespace Data {
-struct MessagePosition;
 struct Draft;
 struct ComposeStash;
+struct LocalDraftAddition;
 class DraftKey;
 class PhotoMedia;
 class GroupCall;
@@ -115,6 +117,7 @@ class TTLButton;
 class WebpageProcessor;
 class CharactersLimitLabel;
 class ComposeAiButton;
+class ComposeAiRewrite;
 class ComposeTooltipManager;
 using AiTooltipManager = ComposeTooltipManager;
 class StashHintManager;
@@ -122,6 +125,7 @@ class StashHintManager;
 
 namespace HistoryView {
 
+class BotMenuButton;
 class FieldHeader;
 
 enum class ComposeControlsMode {
@@ -135,6 +139,7 @@ struct ComposeControlsDescriptor {
 	const style::ComposeControls *stOverride = nullptr;
 	std::shared_ptr<ChatHelpers::Show> show;
 	Fn<void(not_null<DocumentData*>)> unavailableEmojiPasted;
+	Fn<void()> gifCaptionRequested;
 	ComposeControlsMode mode = ComposeControlsMode::Normal;
 	Fn<SendMenu::Details()> sendMenuDetails = nullptr;
 	Window::SessionController *regularWindow = nullptr;
@@ -225,12 +230,15 @@ public:
 	[[nodiscard]] rpl::producer<> replyToForwardRequests() const;
 	[[nodiscard]] rpl::producer<VoiceToSend> sendVoiceRequests() const;
 	[[nodiscard]] rpl::producer<QString> sendCommandRequests() const;
+	[[nodiscard]] bool showEphemeralScheduleError(const QString &text) const;
 	[[nodiscard]] rpl::producer<MessageToEdit> editRequests() const;
 	[[nodiscard]] rpl::producer<std::optional<bool>> attachRequests() const;
 	void setSendAsFileConfirmed(
 		Fn<void(
 			std::shared_ptr<Ui::PreparedBundle>,
-			Api::SendOptions)> confirmed);
+			Api::SendOptions)> confirmed,
+		Fn<void(not_null<SendFilesBox*>, Fn<void()>)> setupBox = nullptr);
+	void setSendAsFileReplyTo(Fn<SendFilesComposerReply()> replyTo);
 	void closeSendAsFileBox(bool restoreText = true);
 	void processChosenSticker(FileChosen &&chosen);
 	void clearFieldAfterStickerSend();
@@ -266,6 +274,7 @@ public:
 	bool returnTabbedSelector();
 
 	[[nodiscard]] bool isEditingMessage() const;
+	[[nodiscard]] FullMsgId editMsgId() const;
 	[[nodiscard]] rpl::producer<FullMsgId> editMsgIdValue() const;
 	[[nodiscard]] bool readyToForward() const;
 	[[nodiscard]] const HistoryItemsList &forwardItems() const;
@@ -299,13 +308,18 @@ public:
 	void tryProcessKeyInput(not_null<QKeyEvent*> e);
 
 	[[nodiscard]] TextWithTags getTextWithAppliedMarkdown() const;
+	[[nodiscard]] bool hasEmojiFromPack() const;
 	[[nodiscard]] Data::WebPageDraft webPageDraft() const;
 	[[nodiscard]] std::shared_ptr<const Iv::RichPage> shownRichMessage() const;
 	void setText(const TextWithTags &text);
+	void restoreText(const TextWithTags &text);
 	void selectAllFieldText();
-	void clear(bool keepReply = false);
+	void clear(bool keepReply = false, const TextWithTags *sent = nullptr);
 	void hidePanelsAnimated();
-	void clearListenState();
+	void clearListenState(
+		const base::weak_ptr<Controls::ListenWrap> &preview);
+	void applyDraftHeldByRecording();
+	void discardVoiceRecording();
 
 	void clearChosenStarsForMessage();
 	[[nodiscard]] int chosenStarsForMessage() const;
@@ -325,8 +339,17 @@ public:
 	[[nodiscard]] int fieldCharacterCount() const;
 
 	[[nodiscard]] TextWithEntities prepareTextForEditMsg() const;
+	[[nodiscard]] bool interceptSendWithAiStyle(
+		Api::SendOptions options,
+		Fn<bool()> showSendError,
+		Fn<void(TextWithTags, Api::SendOptions)> send);
+	void cancelSendWithAiStyle();
+	void sendStashedWithoutAiStyle(FnMut<void()> send);
 
 	void applyCloudDraft();
+	void applyLocalDraftAddition(const Data::LocalDraftAddition &addition);
+	bool applyReleasedDraft(not_null<Dialogs::Entry*> entry);
+	bool applySentRichDraft();
 	void applyDraft(
 		FieldHistoryAction fieldHistoryAction = FieldHistoryAction::Clear);
 
@@ -339,7 +362,7 @@ public:
 
 	void saveFieldToHistoryLocalDraft(bool save = true);
 
-	Fn<void()> restoreTextCallback(const QString &insertTextOnCancel) const;
+	Fn<void()> restoreTextCallback(const QString &insertTextOnCancel);
 
 	[[nodiscard]] Ui::InputField *fieldForMention() const;
 	[[nodiscard]] auto fieldTabbed() const
@@ -396,9 +419,7 @@ private:
 	void updateAiButtonVisibility();
 	void updateAiButtonGeometry();
 	void initSendAsFileButton();
-	void fireSendTextAsFile(
-		const QString &fileText,
-		Fn<void()> restoreText);
+	void fireSendTextAsFile(const QString &fileText, bool fromPaste = false);
 	[[nodiscard]] bool checkLargeTextPaste(
 		not_null<const QMimeData*> data,
 		Ui::InputField::MimeAction action);
@@ -453,6 +474,12 @@ private:
 	void showAiComposeBox();
 	void triggerAiApplyInPlace();
 	[[nodiscard]] bool canSendAiComposeDirect() const;
+	[[nodiscard]] bool canRewriteWithAiStyle() const;
+	[[nodiscard]] auto createAiRewrite()
+	-> std::unique_ptr<Controls::ComposeAiRewrite>;
+	void cancelAiRewriteIfMoved(
+		MsgId topicRootId,
+		const Dialogs::EntryState &state);
 
 	[[nodiscard]] bool showRecordButton() const;
 	[[nodiscard]] bool showEditStarsButton() const;
@@ -506,7 +533,14 @@ private:
 	void clearFieldText(
 		TextUpdateEvents events = 0,
 		FieldHistoryAction fieldHistoryAction = FieldHistoryAction::Clear);
+	void restoreFieldText(
+		const TextWithTags &text,
+		int anchor,
+		int position,
+		const QString &insertTextOnCancel,
+		TextUpdateEvents events);
 
+	[[nodiscard]] Controls::DraftBinding draftBinding() const;
 	void unregisterDraftSources();
 	void registerDraftSource();
 	void untrackThreadFieldVisibility();
@@ -522,6 +556,7 @@ private:
 	[[nodiscard]] bool isShortcutComposeEligible() const;
 	[[nodiscard]] bool isWelcomeComposeEligible() const;
 	[[nodiscard]] bool bypassNormalDraftHandling() const;
+	[[nodiscard]] bool localDraftHeld(Data::DraftKey key) const;
 	[[nodiscard]] bool hasEditDraft() const;
 	[[nodiscard]] bool shouldShowRichDraftPreview() const;
 	void clearRichDraft();
@@ -594,6 +629,7 @@ private:
 	std::shared_ptr<QMimeData> _pendingRichPaste;
 	const not_null<Ui::InputField*> _field;
 	std::unique_ptr<Controls::RichDraftPreview> _richDraftPreview;
+	const std::unique_ptr<Controls::ComposeAiRewrite> _aiRewrite;
 	base::unique_qptr<Ui::RpWidget> _fieldDisabled;
 	Ui::IconButton * const _botCommandStart = nullptr;
 	std::unique_ptr<BotMenuButton> _botMenu;
@@ -631,6 +667,7 @@ private:
 	const Fn<void(QString)> _processShortcut;
 	const Fn<bool(int)> _moderateKeyActivateCallback;
 	const Fn<void(not_null<DocumentData*>)> _unavailableEmojiPasted;
+	const Fn<void()> _gifCaptionRequested;
 
 	rpl::event_stream<Api::SendOptions> _sendCustomRequests;
 	rpl::event_stream<> _replyToForwardRequests;
@@ -647,7 +684,9 @@ private:
 	rpl::event_stream<not_null<QKeyEvent*>> _editLastMessageRequests;
 	rpl::event_stream<std::optional<bool>> _attachRequests;
 	Fn<void(std::shared_ptr<Ui::PreparedBundle>, Api::SendOptions)> _sendAsFileConfirmed;
+	Fn<SendFilesComposerReply()> _sendAsFileReplyTo;
 	QPointer<SendFilesBox> _sendAsFileBox;
+	Fn<void(not_null<SendFilesBox*>, Fn<void()>)> _sendAsFileSetupBox;
 	rpl::event_stream<> _likeToggled;
 	rpl::event_stream<ReplyNextRequest> _replyNextRequests;
 	rpl::event_stream<> _replyCancelled;
@@ -668,6 +707,10 @@ private:
 
 	crl::time _saveDraftStart = 0;
 	bool _saveDraftText = false;
+	Data::DraftKey _draftHeldByRecording = Data::DraftKey::None();
+	Data::DraftKey _draftHeldWithoutField = Data::DraftKey::None();
+	FullReplyTo _replyAtFieldHold;
+	Controls::DraftWriter _draftWriter;
 	base::Timer _saveDraftTimer;
 	base::Timer _saveCloudDraftTimer;
 

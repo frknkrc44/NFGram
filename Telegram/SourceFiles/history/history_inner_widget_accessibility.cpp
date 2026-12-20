@@ -93,7 +93,10 @@ QString MessageAccessibilityName(
 		}
 	}
 
-	if (const auto media = item->media()) {
+	const auto unavailable = item->computeUnavailableReason();
+	if (!unavailable.isEmpty()) {
+		lines.push_back(unavailable);
+	} else if (const auto media = item->media()) {
 		QStringList mediaParts;
 		if (const auto document = media->document()) {
 			if (document->isVoiceMessage()) {
@@ -460,6 +463,8 @@ QString MessageSubItemValue(
 		return {};
 	}
 
+	const auto unavailable = data->computeUnavailableReason();
+	const auto media = unavailable.isEmpty() ? data->media() : nullptr;
 	switch (item) {
 	case MessageSubItem::Seen:
 		if (data->out()) {
@@ -520,7 +525,6 @@ QString MessageSubItemValue(
 		}
 		return {};
 	case MessageSubItem::MediaType: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -547,7 +551,6 @@ QString MessageSubItemValue(
 		return data->notificationText().text;
 	}
 	case MessageSubItem::Download: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -564,7 +567,6 @@ QString MessageSubItemValue(
 		return tr::lng_sr_message_not_downloaded(tr::now);
 	}
 	case MessageSubItem::Played: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -581,7 +583,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::Artist: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -595,7 +596,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::Title: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -609,7 +609,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::Filename: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -624,7 +623,6 @@ QString MessageSubItemValue(
 		return document->filename();
 	}
 	case MessageSubItem::Duration: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -641,7 +639,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::Dimensions: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -661,7 +658,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::FileSize: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -671,12 +667,10 @@ QString MessageSubItemValue(
 		}
 		return Ui::FormatSizeText(document->size);
 	}
-	case MessageSubItem::Message: {
-		if (data->media()) {
-			return data->originalText().text;
-		}
-		return data->originalText().text;
-	}
+	case MessageSubItem::Message:
+		return unavailable.isEmpty()
+			? data->originalText().text
+			: unavailable;
 	case MessageSubItem::Delivery:
 		if (data->out()) {
 			if (data->isSending()) {
@@ -749,7 +743,6 @@ QString MessageSubItemValue(
 		}
 		return {};
 	case MessageSubItem::WebSite: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -760,7 +753,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::WebTitle: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -771,7 +763,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::WebDescription: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -782,7 +773,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::PollQuestion: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -793,7 +783,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::PollOptions: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -824,7 +813,6 @@ QString MessageSubItemValue(
 		return options.join(u"; "_q);
 	}
 	case MessageSubItem::PollStatus: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -847,7 +835,6 @@ QString MessageSubItemValue(
 		return parts.join(u", "_q);
 	}
 	case MessageSubItem::ContactName: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -858,7 +845,6 @@ QString MessageSubItemValue(
 		return langFullName(contact->firstName, contact->lastName);
 	}
 	case MessageSubItem::ContactPhone: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -869,7 +855,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::Location: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -879,7 +864,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::StickerEmoji: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -893,7 +877,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::GameTitle: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -904,7 +887,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::GameDescription: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -915,7 +897,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::InvoiceTitle: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -926,7 +907,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::InvoiceAmount: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -949,14 +929,12 @@ QString MessageSubItemValue(
 		return result;
 	}
 	case MessageSubItem::Spoiler: {
-		const auto media = data->media();
 		if (media && media->hasSpoiler()) {
 			return tr::lng_sr_message_spoiler(tr::now);
 		}
 		return {};
 	}
 	case MessageSubItem::Dice: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -982,7 +960,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::Giveaway: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -1021,7 +998,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::TodoTitle: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}
@@ -1032,7 +1008,6 @@ QString MessageSubItemValue(
 		return {};
 	}
 	case MessageSubItem::TodoItems: {
-		const auto media = data->media();
 		if (!media) {
 			return {};
 		}

@@ -27,7 +27,6 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "info/profile/tabs/info_profile_tabs_host.h"
 #include "info/profile/info_profile_actions.h"
 #include "info/profile/info_profile_bot_media_previews.h"
-#include "info/profile/info_profile_icon.h"
 #include "info/profile/info_profile_members.h"
 #include "info/profile/info_profile_shared_media_classic.h"
 #include "info/profile/info_profile_top_bar.h"
@@ -41,16 +40,11 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "lang/lang_keys.h"
 #include "main/main_session.h"
 #include "ui/text/custom_emoji_helper.h"
-#include "ui/widgets/buttons.h"
-#include "ui/widgets/checkbox.h"
 #include "ui/widgets/labels.h"
 #include "ui/widgets/scroll_area.h"
-#include "ui/widgets/shadow.h"
-#include "ui/wrap/fade_wrap.h"
 #include "ui/wrap/slide_wrap.h"
 #include "ui/wrap/vertical_layout.h"
 #include "ui/new_badges.h"
-#include "ui/painter.h"
 #include "ui/ui_utility.h"
 #include "ui/vertical_list.h"
 
@@ -78,6 +72,8 @@ constexpr auto kMembersInlineMax = 5;
 	}) | rpl::take(1);
 }
 
+} // namespace
+
 void AddUnofficialSecurityRiskWarning(
 		not_null<Ui::VerticalLayout*> layout,
 		not_null<UserData*> user) {
@@ -93,7 +89,8 @@ void AddUnofficialSecurityRiskWarning(
 		while (content->count()) {
 			delete content->widgetAt(0);
 		}
-		if (user->unofficialSecurityRisk()) {
+		const auto risk = user->unofficialSecurityRisk();
+		if (risk) {
 			auto helper = Ui::Text::CustomEmojiHelper();
 			auto icon = helper.paletteDependent(Ui::AttentionMarkEmoji());
 			auto label = object_ptr<Ui::FlatLabel>(
@@ -115,14 +112,9 @@ void AddUnofficialSecurityRiskWarning(
 				RectParts()));
 		}
 		content->resizeToWidth(content->width());
+		wrap->toggle(risk, anim::type::instant);
 	}, content->lifetime());
-	using namespace rpl::mappers;
-	wrap->toggleOn(
-		content->heightValue() | rpl::map(_1 > 0),
-		anim::type::instant);
 }
-
-} // namespace
 
 InnerWidget::InnerWidget(
 	QWidget *parent,

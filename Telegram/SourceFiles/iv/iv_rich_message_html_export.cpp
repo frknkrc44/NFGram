@@ -858,7 +858,7 @@ void SerializeRelatedArticles(
 		}
 		if (!meta.isEmpty()) {
 			*out += u"<div class=\"related-meta\">%1</div>"_q.arg(
-				meta.join(u" · "_q));
+				meta.join(u" \u00B7 "_q));
 		}
 		*out += href.isEmpty() ? u"</div>\n"_q : u"</a>\n"_q;
 	}
@@ -899,7 +899,7 @@ void SerializeBlock(
 		if (const auto date = FormatExportDate(block.date)
 			; !date.isEmpty()) {
 			if (!block.text.text.empty()) {
-				*out += u" · "_q;
+				*out += u" \u00B7 "_q;
 			}
 			*out += EscapeHtml(date);
 		}
@@ -1056,7 +1056,7 @@ void SerializeBlock(
 		}
 		if (!header.isEmpty()) {
 			const auto href = AnchorHref(block.url);
-			const auto joined = header.join(u" · "_q);
+			const auto joined = header.join(u" \u00B7 "_q);
 			*out += u"<div class=\"embed-post-header\">%1</div>"_q.arg(
 				href.isEmpty()
 					? joined
@@ -2135,7 +2135,9 @@ void AddSaveRichMessageHtmlActionForItem(
 		not_null<Window::SessionController*> controller,
 		not_null<HistoryItem*> item,
 		Fn<void()> done) {
-	if (!item->richPage() || item->forbidsForward()) {
+	if (!item->richPage()
+		|| item->forbidsForward()
+		|| !item->computeUnavailableReason().isEmpty()) {
 		return;
 	}
 	const auto itemId = item->fullId();

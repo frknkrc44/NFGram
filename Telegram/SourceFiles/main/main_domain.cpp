@@ -23,6 +23,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 #include "storage/localstorage.h"
 #include "storage/storage_account.h"
 #include "storage/storage_domain.h"
+#include "test/test_session_end.h"
 #include "wallet/wallet_unlock.h"
 #include "wallet/wallet_vault.h"
 #include "window/notifications_manager.h"
@@ -241,6 +242,22 @@ Account *Domain::maybeLastOrSomeAuthedAccount() {
 	return result;
 }
 
+Account *Domain::maybeProductionAccount() const {
+	const auto production = [](not_null<Account*> account) {
+		return account->sessionExists() && !account->mtp().isTestMode();
+	};
+	const auto active = _active.current();
+	if (active && production(active)) {
+		return active;
+	}
+	for (const auto &[index, account] : _accounts) {
+		if (production(account.get())) {
+			return account.get();
+		}
+	}
+	return nullptr;
+}
+
 int Domain::accountsAuthedCount() const {
 	auto result = 0;
 	for (const auto &[index, account] : _accounts) {
@@ -418,6 +435,9 @@ void Domain::watchSession(not_null<Account*> account) {
 	) | rpl::filter([=](Session *session) {
 		return !session;
 	}) | rpl::on_next([=] {
+		if (Test::KeepAccountAfterSessionEnd(account)) {
+			return;
+		}
 		scheduleUpdateUnreadBadge();
 		closeAccountWindows(account);
 		if (!Core::Quitting()) {
