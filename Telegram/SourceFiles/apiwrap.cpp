@@ -575,44 +575,83 @@ void ApiWrap::toggleHistoryArchived(
 		not_null<History*> history,
 		bool archived,
 		Fn<void()> callback) {
-	if (const auto already = _historyArchivedRequests.take(history)) {
-		request(already->first).cancel();
+	toggleHistoriesArchived({ history }, archived, std::move(callback));
+}
+
+void ApiWrap::toggleHistoriesArchived(
+		const std::vector<not_null<History*>> &histories,
+		bool archived,
+		Fn<void()> callback) {
+	if (histories.empty()) {
+		return;
 	}
-	const auto isPinned = history->isPinnedDialog(0);
 	const auto archiveId = Data::Folder::kId;
-	const auto requestId = request(MTPfolders_EditPeerFolders(
-		MTP_vector<MTPInputFolderPeer>(
-			1,
+	auto peers = QVector<MTPInputFolderPeer>();
+	peers.reserve(histories.size());
+	auto pinned = false;
+	auto &pending = _historyArchivedRequests;
+	for (const auto &history : histories) {
+		if (const auto old = pending.take(history)) {
+			const auto shared = ranges::any_of(
+				pending,
+				[&](const auto &pair) { return pair.second == *old; });
+			if (!shared) {
+				request(*old).cancel();
+			}
+		}
+		pinned |= history->isPinnedDialog(0);
+		peers.push_back(
 			MTP_inputFolderPeer(
 				history->peer->input(),
-				MTP_int(archived ? archiveId : 0)))
-	)).done([=](const MTPUpdates &result) {
-		applyUpdates(result);
-		if (archived) {
-			history->setFolder(_session->data().folder(archiveId));
-		} else {
-			if (GetEnhancedBool("hide_all_chats")) {
-				if (const auto window = Core::App().activeWindow()) {
-					if (const auto controller = window->sessionController()) {
-						const auto filters = &_session->data().chatsFilters();
-						const auto lookup_id = filters->lookupId(controller->session().premium() ? 0 : 1);
-						controller->setActiveChatsFilter(lookup_id);
-					}
-				}
-			} else {
+				MTP_int(archived ? archiveId : 0)));
+	}
+	const auto finish = [=](mtpRequestId id, bool success) {
+		auto applied = false;
+		for (const auto &history : histories) {
+			const auto i = _historyArchivedRequests.find(history);
+			if (i == end(_historyArchivedRequests) || i->second != id) {
+				continue;
+			}
+			_historyArchivedRequests.erase(i);
+			if (!success) {
+				continue;
+			}
+			applied = true;
+			if (archived) {
+				history->setFolder(_session->data().folder(archiveId));
+			} else if (!GetEnhancedBool("hide_all_chats")) {
 				history->clearFolder();
 			}
 		}
-		if (const auto data = _historyArchivedRequests.take(history)) {
-			data->second();
+		if (applied && !archived && GetEnhancedBool("hide_all_chats")) {
+			if (const auto window = Core::App().activeWindow()) {
+				if (const auto controller = window->sessionController()) {
+					const auto filters = &_session->data().chatsFilters();
+					const auto lookup_id = filters->lookupId(
+						controller->session().premium() ? 0 : 1);
+					controller->setActiveChatsFilter(lookup_id);
+				}
+			}
 		}
-		if (isPinned) {
+		if (applied && pinned) {
 			_session->data().notifyPinnedDialogsOrderUpdated();
 		}
-	}).fail([=] {
-		_historyArchivedRequests.remove(history);
+		if (applied && callback) {
+			callback();
+		}
+	};
+	const auto edit = MTP_vector<MTPInputFolderPeer>(std::move(peers));
+	const auto id = request(MTPfolders_EditPeerFolders(edit)).done([=](
+			const MTPUpdates &result,
+			mtpRequestId id) {
+		applyUpdates(result);
+		finish(id, true);
+	}).fail([=](const MTP::Error &error, mtpRequestId id) {
+		finish(id, false);
 	}).send();
-	_historyArchivedRequests.emplace(history, requestId, callback);
+	for (const auto &history : histories) {
+		pending.emplace(history, id);
+	}
 }
 
 void ApiWrap::sendMessageFail(
@@ -2630,6 +2669,9 @@ mtpRequestId ApiWrap::savePreparedDraftToCloud(
 		flags |= MTPmessages_SaveDraft::Flag::f_no_webpage;
 	} else if (!draft.webpage.url.isEmpty()) {
 		flags |= MTPmessages_SaveDraft::Flag::f_media;
+		if (draft.webpage.invert) {
+			flags |= MTPmessages_SaveDraft::Flag::f_invert_media;
+		}
 	}
 	if (reply.messageId
 		|| reply.topicRootId
@@ -5164,7 +5206,9 @@ void ApiWrap::sendMessage(
 		: tr::marked();
 	auto position = 0;
 
-	const auto exactWebPage = !message.webPage.url.isEmpty();
+	using CloudLink = Data::WebPageDraft::CloudLink;
+	const auto exactWebPage = !message.webPage.url.isEmpty()
+		&& (message.webPage.cloudLink != CloudLink::Pending);
 	const auto webPageDraft = message.webPage;
 	auto isFirst = true;
 	while (TextUtilities::CutPart(sending, left, messageLengthLimit)
@@ -5210,7 +5254,9 @@ void ApiWrap::sendMessage(
 			|| (exactWebPage && !isLast);
 		const auto manualWebPage = exactWebPage
 			&& !ignoreWebPage
-			&& (message.webPage.manual || (isLast && !isFirst));
+			&& (message.webPage.manual
+				|| (message.webPage.cloudLink == CloudLink::Selected)
+				|| (isLast && !isFirst));
 		MTPMessageMedia media = MTP_messageMediaEmpty();
 		if (ignoreWebPage) {
 			sendFlags |= MTPmessages_SendMessage::Flag::f_no_webpage;
