@@ -81,6 +81,10 @@ enum class Command {
 	RecordVoice,
 	RecordRound,
 
+	StartCall,
+	ToggleCallMicrophone,
+	ToggleCallCamera,
+
 	ReadChat,
 	ArchiveChat,
 

@@ -304,9 +304,6 @@ void AppendRichFileAvailability(
 		case SkipReason::FileSize:
 			values.emplace_back(reasonKey, SerializeString("file_size"));
 			return;
-		case SkipReason::DateLimits:
-			values.emplace_back(reasonKey, SerializeString("date_limits"));
-			return;
 		case SkipReason::None:
 			if (!file->relativePath.isEmpty()) {
 				values.emplace_back(
@@ -2679,7 +2676,7 @@ Result JsonWriter::writeStoriesSlice(const Data::StoriesSlice &data) {
 			Unexpected("Skip reason while writing story path.");
 		}();
 		block.append(prepareArrayItemStart());
-		block.append(SerializeObject(_context, {
+		const auto values = std::vector<std::pair<QByteArray, QByteArray>>{
 			{
 				"date",
 				story.date ? SerializeDate(story.date) : QByteArray()
@@ -2704,7 +2701,14 @@ Result JsonWriter::writeStoriesSlice(const Data::StoriesSlice &data) {
 				"media",
 				SerializeString(path)
 			},
-		}));
+			{
+				"caption",
+				story.caption.empty()
+					? QByteArray()
+					: SerializeText(_context, story.caption)
+			},
+		};
+		block.append(SerializeObject(_context, values));
 	}
 	return _output->writeBlock(block);
 }
