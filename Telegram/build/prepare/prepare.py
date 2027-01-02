@@ -530,7 +530,7 @@ if customRunCommand:
 stage('patches', """
     git clone https://github.com/desktop-app/patches.git
     cd patches
-    git checkout 6231b18bad78c74d389b796afa65708b3a5d7c2d
+    git checkout 0d3c64f3fc7703e7f54379b178bf8568ba6dda77
 mac:
     sed -i '' "s/10.13/$MACOSX_DEPLOYMENT_TARGET/g" macos_meson_*.txt
     git clone https://github.com/desktop-app/qt6_highsierra_patches.git qt6_highsierra
@@ -861,6 +861,8 @@ stage('dav1d', """
 win32:
     SET "TARGET=x86"
     SET "DAV1D_ASM_DISABLE=-Denable_asm=false"
+depends:patches/dav1d.patch
+    git apply ../patches/dav1d.patch
 win64:
     SET "TARGET=x86_64"
     SET "DAV1D_ASM_DISABLE="
@@ -1282,7 +1284,7 @@ win:
 stage('ffmpeg', """
     git clone -b release/8.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg
     cd ffmpeg
-    git checkout b591b1fc0f69af869a2462963b96ef8aeeb456b6
+    git checkout ffe6cbcbb34c2e352d18ca16b998e4887354a418
 depends:cache_keys/opus
 depends:patches/ffmpeg/*.patch
 win:
@@ -1839,7 +1841,7 @@ win:
 stage('tg_owt', """
     git clone https://github.com/desktop-app/tg_owt.git
     cd tg_owt
-    git checkout b0f60203a4348eb4062346a18276170a499f9234
+    git checkout 6ead2b16525ec47a88c5fabce5169c5267577df7
     git submodule update --init --recursive
 depends:cache_keys/opus
 win:

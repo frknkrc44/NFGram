@@ -616,7 +616,8 @@ void UiIntegration::getTranslateResult(QString query, bool usedForInput, std::fu
 						MTP_string(query),
 						MTP_vector<MTPMessageEntity>())),
 					MTP_string(targetLang),
-					MTPstring() // tone
+					MTPstring(), // tone
+					MTPstring() // ref
 				)).done([=](const MTPmessages_TranslatedText& result) {
 					onFinished(result.data().vresult().v[0].data().vtext().v);
 				}).fail([=] {

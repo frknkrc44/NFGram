@@ -507,7 +507,9 @@ void PrepareDetails(PreparedFile &file, int previewWidth, int sideLimit) {
 	} else if (const auto video = std::get_if<Video>(
 			&file.information->media)) {
 		if (ValidVideoForAlbum(*video)) {
-			video->modifications.gif = !video->hasAudio;
+			video->modifications.gif = Editor::DefaultVideoAsGif(
+				video->hasAudio,
+				file.path.isEmpty() ? file.content.size() : file.size);
 			UpdateVideoDetails(file, previewWidth, sideLimit);
 			file.type = PreparedFile::Type::Video;
 		}
@@ -675,7 +677,7 @@ bool ApplyModifications(PreparedList &list, bool composeAnimated) {
 			image->modifications);
 		if (file.animationJob) {
 			auto &ids = file.animationJob->attachedStickerIds;
-			for (const auto document : ExtractStickersFromScene(*scene)) {
+			for (const auto &document : ExtractStickersFromScene(*scene)) {
 				ids.push_back(document->id);
 			}
 			image->modifications = Editor::PhotoModifications();

@@ -14,6 +14,7 @@ https://github.com/telegramdesktop/tdesktop/blob/master/LEGAL
 
 class TaskQueue;
 class HistoryItem;
+struct HistoryTranscription;
 struct MessageGroupId;
 struct SendingAlbum;
 enum class SendMediaType;
@@ -23,10 +24,6 @@ struct ChatRestrictionsInfo;
 namespace Main {
 class Session;
 } // namespace Main
-
-namespace Media::Encode {
-struct VideoSource;
-} // namespace Media::Encode
 
 namespace Iv {
 struct RichPage;
@@ -70,6 +67,7 @@ class Show;
 
 namespace Api {
 
+struct RoundVideoSource;
 struct SearchResult;
 struct GlobalMediaResult;
 
@@ -111,6 +109,7 @@ class NewsSettings;
 class NewsVisit;
 class Usernames;
 class Websites;
+class AgentProviders;
 
 namespace details {
 
@@ -198,6 +197,11 @@ public:
 		bool archived,
 		Fn<void()> callback);
 
+	void toggleHistoriesArchived(
+		const std::vector<not_null<History*>> &histories,
+		bool archived,
+		Fn<void()> callback = nullptr);
+
 	void requestMessageData(PeerData *peer, MsgId msgId, Fn<void()> done);
 	QString exportDirectMessageLink(
 		not_null<HistoryItem*> item,
@@ -205,6 +209,8 @@ public:
 		bool forceNonPublicLink = false,
 		std::optional<TimeId> videoTimestamp = {});
 	QString exportDirectStoryLink(not_null<Data::Story*> item);
+	[[nodiscard]] QString directStoryLink(
+		not_null<Data::Story*> story) const;
 
 	void exportMessageAsBase64(
 		not_null<HistoryItem*> item,
@@ -225,6 +231,7 @@ public:
 	void requestDialogs(Data::Folder *folder = nullptr);
 	void requestPinnedDialogs(Data::Folder *folder = nullptr);
 	void reloadPinnedDialogs(Data::Folder *folder = nullptr);
+	void retryPinnedDialogsIfRefused();
 	void requestMoreBlockedByDateDialogs();
 	void requestMoreDialogsIfNeeded();
 	rpl::producer<bool> dialogsLoadMayBlockByDate() const;
@@ -294,10 +301,6 @@ public:
 		MsgId msgId,
 		not_null<PeerData*> participant,
 		const Data::ReactionId &reaction);
-	void deleteSublistHistory(
-		not_null<ChannelData*> parentChat,
-		not_null<PeerData*> sublistPeer);
-
 	void requestWebPageDelayed(not_null<WebPageData*> page);
 	void clearWebPageRequest(not_null<WebPageData*> page);
 
@@ -424,7 +427,8 @@ public:
 		VoiceWaveform waveform,
 		crl::time duration,
 		bool video,
-		std::shared_ptr<Media::Encode::VideoSource> videoSource,
+		Api::RoundVideoSource videoSource,
+		rpl::producer<HistoryTranscription> transcription,
 		const SendAction &action);
 	void sendFiles(
 		Ui::PreparedList &&list,
@@ -450,6 +454,7 @@ public:
 		FullMsgId localId,
 		Api::RemoteFileInfo file,
 		Api::SendOptions options);
+	void sendUploadedFail(FullMsgId localId, const QString &error);
 
 	void cancelLocalItem(not_null<HistoryItem*> item);
 
@@ -548,6 +553,7 @@ public:
 	[[nodiscard]] Api::PeerColors &peerColors();
 	[[nodiscard]] Api::ShareThemes &shareThemes();
 	[[nodiscard]] Api::BotInfoLocalizations &botInfoLocalizations();
+	[[nodiscard]] Api::AgentProviders &agentProviders();
 
 	void updatePrivacyLastSeens();
 	void refreshFavedStickers();
@@ -692,10 +698,6 @@ private:
 	void deleteAllFromParticipantSend(
 		not_null<ChannelData*> channel,
 		not_null<PeerData*> from);
-	void deleteSublistHistorySend(
-		not_null<ChannelData*> parentChat,
-		not_null<PeerData*> sublistPeer);
-
 	void uploadAlbumMedia(
 		not_null<HistoryItem*> item,
 		const MessageGroupId &groupId,
@@ -753,9 +755,7 @@ private:
 	PeerRequests _fullPeerRequests;
 	base::flat_set<not_null<PeerData*>> _requestedPeerSettings;
 
-	base::flat_map<
-		not_null<History*>,
-		std::pair<mtpRequestId,Fn<void()>>> _historyArchivedRequests;
+	base::flat_map<not_null<History*>, mtpRequestId> _historyArchivedRequests;
 
 	base::flat_map<not_null<WebPageData*>, mtpRequestId> _webPagesPending;
 	base::Timer _webPagesTimer;
@@ -857,6 +857,7 @@ private:
 	rpl::variable<InitialDialogs> _initialDialogs = InitialDialogs::Waiting;
 	std::unique_ptr<DialogsLoadState> _dialogsLoadState;
 	TimeId _dialogsLoadTill = 0;
+	bool _pinnedDialogsRefused = false;
 	rpl::variable<bool> _dialogsLoadMayBlockByDate = false;
 	rpl::variable<bool> _dialogsLoadBlockedByDate = false;
 
@@ -941,6 +942,7 @@ private:
 	const std::unique_ptr<Api::PeerColors> _peerColors;
 	const std::unique_ptr<Api::ShareThemes> _shareThemes;
 	const std::unique_ptr<Api::BotInfoLocalizations> _botInfoLocalizations;
+	const std::unique_ptr<Api::AgentProviders> _agentProviders;
 
 	mtpRequestId _wallPaperRequestId = 0;
 	QString _wallPaperSlug;

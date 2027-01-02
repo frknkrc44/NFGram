@@ -74,7 +74,8 @@ void FillDialogsEntryMenu(
 	not_null<SessionController*> controller,
 	Dialogs::EntryState request,
 	const PeerMenuCallback &addAction,
-	Fn<void()> restartBot = nullptr);
+	Fn<void()> restartBot = nullptr,
+	Fn<void()> selectChat = nullptr);
 bool FillVideoChatMenu(
 	not_null<SessionController*> controller,
 	Dialogs::EntryState request,
@@ -148,9 +149,6 @@ void PeerMenuAddTodoListTasks(
 	not_null<Window::SessionController*> controller,
 	not_null<HistoryItem*> item);
 void PeerMenuDeleteTopicWithConfirmation(
-	not_null<Window::SessionNavigation*> navigation,
-	not_null<Data::ForumTopic*> topic);
-void PeerMenuDeleteTopic(
 	not_null<Window::SessionNavigation*> navigation,
 	not_null<Data::ForumTopic*> topic);
 
